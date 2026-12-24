@@ -1,0 +1,25 @@
+/// DuckDB for Blood: a `sql.Db` adapter over the system `libduckdb` (`namespace czernina`).
+Package {
+    name: "czernina"
+    version: "0.1.0"
+    toolchain: "0.0.22"
+    src: "."
+    caps: [.Clock]
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
+    ffi: Ffi {
+        symbols: ["czk_*"]
+        common: Link {
+            c_sources: ["c/czernina.c"]
+        }
+        macos: Link {
+            c_flags: ["-I/usr/local/include", "-I/opt/homebrew/include"]
+            libs: ["duckdb"]
+            ld_flags: ["-L/usr/local/lib", "-L/opt/homebrew/lib", "-Wl,-rpath,/usr/local/lib", "-Wl,-rpath,/opt/homebrew/lib", "-pthread"]
+        }
+        linux: Link {
+            c_flags: ["-I/usr/local/include"]
+            libs: ["duckdb"]
+            ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib", "-pthread"]
+        }
+    }
+}

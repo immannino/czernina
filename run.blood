@@ -1,0 +1,170 @@
+/// Running statements and copying their results into `sql` values.
+namespace czernina
+
+/// Keep in step with the `CZK_*` error kinds in `c/czernina.c`.
+priv fn error_from_kind(kind: i64) -> sql.Error {
+    match kind {
+        1 => .Connection,
+        2 => .Busy,
+        3 => .Timeout,
+        4 => .UniqueViolation,
+        5 => .ForeignKeyViolation,
+        6 => .Constraint,
+        7 => .Syntax { at: 0 },
+        8 => .Decode,
+        9 => .Transaction,
+        10 => .Usage,
+        _ => .Internal,
+    }
+}
+
+priv fn check(call: u64) needs { Sys } fails { sql.Error } {
+    let kind = Sys.czk_error_kind(call)
+    if kind != 0 { fail error_from_kind(kind) }
+}
+
+priv fn zeroed(len: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(len)
+    for _ in 0..len { out.push_byte(0) }
+    out
+}
+
+priv fn utf8(move bytes: std.bytes.Bytes) -> str fails { sql.Error } {
+    try {
+        bytes.to_str()?
+    } catch {
+        std.Malformed { .. } => fail sql.Error.Decode,
+    }
+}
+
+priv fn column_name(call: u64, col: u64) -> str needs { Sys } fails { sql.Error } {
+    let len = Sys.czk_column_name_len(call, col).to_u64()
+    let out = zeroed(len)
+    let _ = Sys.czk_column_name_copy(call, col, mut out.slice_mut(0, len))
+    utf8(move out)?
+}
+
+priv fn cell_bytes(call: u64) -> std.bytes.Bytes needs { Sys } {
+    let len = Sys.czk_cell_len(call).to_u64()
+    let out = zeroed(len)
+    let _ = Sys.czk_cell_copy(call, mut out.slice_mut(0, len))
+    out
+}
+
+/// Keep the kinds in step with the `CELL_*` values in `c/czernina.c`.
+priv fn read_cell(db: u64, call: u64, col: u64, name: str) -> sql.Val needs { Sys } fails { sql.Error } {
+    let kind = Sys.czk_cell(call, col)
+    match kind {
+        0 => .Null,
+        1 => .Bool(Sys.czk_cell_int(call) != 0),
+        2 => .Int(Sys.czk_cell_int(call)),
+        3 => .Real(Sys.czk_cell_real(call)),
+        4 => .Text(utf8(cell_bytes(call))?),
+        5 => .Bytes(std.bytes.Bytes.into_vec(cell_bytes(call))),
+        7 => {
+            Sys.czk_note(db, "column `$name` holds an integer outside the 64-bit signed range; CAST it to VARCHAR or DOUBLE")
+            fail sql.Error.Decode
+        }
+        _ => {
+            Sys.czk_note(db, "column `$name` has a DuckDB type that sql.Val cannot hold; CAST it to VARCHAR")
+            fail sql.Error.Decode
+        }
+    }
+}
+
+priv fn read_rows(db: u64, call: u64) -> sql.Rows needs { Sys } fails { sql.Error } {
+    let ncols = Sys.czk_column_count(call)
+    let columns: Vec<str> = []
+    for c in 0..ncols { columns.push(column_name(call, c)?) }
+    let items: Vec<sql.Record> = []
+    while Sys.czk_next_row(call) != 0 {
+        let vals: Vec<sql.Val> = []
+        for c in 0..ncols { vals.push(read_cell(db, call, c, columns[c])?) }
+        items.push(sql.Record { vals })
+    }
+    check(call)?
+    sql.Rows { columns, items }
+}
+
+priv fn bind(db: u64, call: u64, params: [sql.Val]) needs { Sys } fails { sql.Error } {
+    let want = Sys.czk_param_count(call)
+    if params.len() != want {
+        Sys.czk_note(db, "statement takes $want parameters but ${params.len()} were given")
+        fail sql.Error.Usage
+    }
+    for i in 0..params.len() {
+        let at = i + 1
+        match params[i] {
+            .Null => Sys.czk_bind_null(call, at),
+            .Bool(b) => Sys.czk_bind_bool(call, at, if b { 1 } else { 0 }),
+            .Int(n) => Sys.czk_bind_int(call, at, n),
+            .Real(f) => Sys.czk_bind_real(call, at, f),
+            .Text(s) => Sys.czk_bind_text(call, at, s),
+            .Bytes(b) => Sys.czk_bind_blob(call, at, b.view_of()),
+            .Ext { .. } => {
+                Sys.czk_note(db, "extension parameter values are not supported")
+                fail sql.Error.Usage
+            }
+        }
+    }
+    check(call)?
+}
+
+priv fn scope_id(tx: sql.TxScope) -> u64 fails { sql.Error } {
+    match tx {
+        .Auto => 0,
+        .In(id) => {
+            if id == 0 { fail sql.Error.Transaction }
+            id
+        }
+    }
+}
+
+priv fn conn_run(conn: Conn, tx: sql.TxScope, kind: sql.BatchKind, query: str, params: [sql.Val]) -> sql.BatchOut needs { Sys } fails { sql.Error } {
+    let id = scope_id(tx)?
+    let call = Call { raw: Sys.czk_prepare(conn.raw, query) }
+    defer call_free(move call)
+    check(call.raw)?
+    bind(conn.raw, call.raw, params)?
+    Sys.czk_execute(call.raw, id)
+    check(call.raw)?
+    match kind {
+        .Exec => .Exec { changes: Sys.czk_changes(call.raw) },
+        .Query | .Returning => .Rows { rows: read_rows(conn.raw, call.raw)? },
+    }
+}
+
+priv fn conn_script(conn: Conn, script: str) needs { Sys } fails { sql.Error } {
+    let call = Call { raw: Sys.czk_script(conn.raw, script) }
+    defer call_free(move call)
+    check(call.raw)?
+}
+
+priv fn conn_begin(conn: Conn, mode: sql.TxMode) -> u64 needs { Sys } fails { sql.Error } {
+    let call = Call { raw: Sys.czk_begin(conn.raw, if mode is .ReadOnly { 1 } else { 0 }) }
+    defer call_free(move call)
+    check(call.raw)?
+    Sys.czk_tx_id(call.raw)
+}
+
+priv fn conn_finish(conn: Conn, tx_id: u64, commit: bool) needs { Sys } fails { sql.Error } {
+    let call = Call { raw: Sys.czk_finish(conn.raw, tx_id, if commit { 1 } else { 0 }) }
+    defer call_free(move call)
+    check(call.raw)?
+}
+
+priv fn conn_refuse_savepoint(conn: Conn) needs { Sys } fails { sql.Error } {
+    Sys.czk_note(conn.raw, "DuckDB has no savepoints, so transactions cannot nest")
+    fail sql.Error.Usage
+}
+
+priv fn conn_last_error(conn: Conn) -> str needs { Sys } {
+    let len = Sys.czk_last_error_len(conn.raw).to_u64()
+    let out = zeroed(len)
+    let n = Sys.czk_last_error_copy(conn.raw, mut out.slice_mut(0, len)).to_u64()
+    try {
+        std.bytes.to_str(out.view_of()[0..n])?
+    } catch {
+        std.Malformed { .. } => "DuckDB error message was not valid UTF-8",
+    }
+}

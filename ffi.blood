@@ -1,0 +1,65 @@
+/// Raw bindings to the C shim in `c/czernina.c`, and the linear handles that own what it allocates.
+namespace czernina
+
+/// The shim's C functions. Every operation is private: the layers in this package are the only way in.
+pub shareable extern service Sys {
+    priv fn czk_open(path: [u8]) -> u64 = "czk_open";
+    priv fn czk_close(db: u64) = "czk_close";
+    priv fn czk_last_error_len(db: u64) -> std.ffi.CSize = "czk_last_error_len";
+    priv fn czk_last_error_copy(db: u64, mut out: [u8]) -> std.ffi.CSize = "czk_last_error_copy";
+    priv fn czk_note(db: u64, message: [u8]) = "czk_note";
+
+    priv fn czk_prepare(db: u64, sql: [u8]) -> u64 = "czk_prepare";
+    priv fn czk_param_count(call: u64) -> u64 = "czk_param_count";
+    priv fn czk_bind_null(call: u64, i: u64) = "czk_bind_null";
+    priv fn czk_bind_bool(call: u64, i: u64, v: i64) = "czk_bind_bool";
+    priv fn czk_bind_int(call: u64, i: u64, v: i64) = "czk_bind_int";
+    priv fn czk_bind_real(call: u64, i: u64, v: f64) = "czk_bind_real";
+    priv fn czk_bind_text(call: u64, i: u64, v: [u8]) = "czk_bind_text";
+    priv fn czk_bind_blob(call: u64, i: u64, v: [u8]) = "czk_bind_blob";
+    priv fn czk_execute(call: u64, tx: u64) = "czk_execute";
+
+    priv fn czk_script(db: u64, sql: [u8]) -> u64 = "czk_script";
+    priv fn czk_begin(db: u64, read_only: i64) -> u64 = "czk_begin";
+    priv fn czk_finish(db: u64, tx: u64, commit: i64) -> u64 = "czk_finish";
+    priv fn czk_tx_id(call: u64) -> u64 = "czk_tx_id";
+
+    priv fn czk_error_kind(call: u64) -> i64 = "czk_error_kind";
+    priv fn czk_changes(call: u64) -> i64 = "czk_changes";
+    priv fn czk_column_count(call: u64) -> u64 = "czk_column_count";
+    priv fn czk_column_name_len(call: u64, col: u64) -> std.ffi.CSize = "czk_column_name_len";
+    priv fn czk_column_name_copy(call: u64, col: u64, mut out: [u8]) -> std.ffi.CSize = "czk_column_name_copy";
+    priv fn czk_next_row(call: u64) -> i64 = "czk_next_row";
+    priv fn czk_cell(call: u64, col: u64) -> i64 = "czk_cell";
+    priv fn czk_cell_int(call: u64) -> i64 = "czk_cell_int";
+    priv fn czk_cell_real(call: u64) -> f64 = "czk_cell_real";
+    priv fn czk_cell_len(call: u64) -> std.ffi.CSize = "czk_cell_len";
+    priv fn czk_cell_copy(call: u64, mut out: [u8]) -> std.ffi.CSize = "czk_cell_copy";
+    priv fn czk_free(call: u64) = "czk_free";
+}
+
+/// An open database and its one connection.
+priv linear struct Conn {
+    priv raw: u64,
+}
+
+/// One statement, its result, and its error.
+priv linear struct Call {
+    priv raw: u64,
+}
+
+priv fn conn_open(path: str) -> Conn needs { Sys } fails { sql.Error } {
+    let raw = Sys.czk_open(path)
+    if raw == 0 { fail sql.Error.Connection }
+    Conn { raw }
+}
+
+priv fn conn_close(move conn: Conn) needs { Sys } {
+    let Conn { raw } = move conn
+    Sys.czk_close(raw)
+}
+
+priv fn call_free(move call: Call) needs { Sys } {
+    let Call { raw } = move call
+    Sys.czk_free(raw)
+}

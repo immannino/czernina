@@ -1,0 +1,41 @@
+/// `sql.Db` layers backed by DuckDB.
+namespace czernina
+
+/// DuckDB-specific service provided alongside `sql.Db` by every layer here.
+pub service Duckdb {
+    /// DuckDB's message for the most recent failure on this database, or `""` if nothing has
+    /// failed. `sql.Error` carries no text, so read it here after catching one.
+    fn last_error() -> str
+}
+
+/// A fresh in-memory database, closed when the `provide` scope exits.
+pub layer Memory: sql.Db, Duckdb needs { Sys } fails { sql.Error } {
+    let conn: Conn = conn_open("")?
+    defer conn_close(move conn)
+
+    fn dialect() -> sql.Dialect { .Duckdb }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { conn_run(conn, tx, kind, s, params)? }
+    fn exec_script(s: str) fails { sql.Error } { conn_script(conn, s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { conn_begin(conn, mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, true)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, false)? }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
+    fn last_error() -> str { conn_last_error(conn) }
+}
+
+/// A database file, created if missing, closed when the `provide` scope exits.
+///
+/// DuckDB does its own file access, so Blood's `.Fs` capability does not restrict it.
+pub layer Open(path: str): sql.Db, Duckdb needs { Sys } fails { sql.Error } {
+    let conn: Conn = conn_open(path)?
+    defer conn_close(move conn)
+
+    fn dialect() -> sql.Dialect { .Duckdb }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { conn_run(conn, tx, kind, s, params)? }
+    fn exec_script(s: str) fails { sql.Error } { conn_script(conn, s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { conn_begin(conn, mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, true)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, false)? }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
+    fn last_error() -> str { conn_last_error(conn) }
+}

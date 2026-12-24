@@ -1,0 +1,7 @@
+namespace czernina
+
+test "select 42" {
+    provide { Sys, Memory } {
+        assert sql.scalar<i64>("SELECT 42", [])? == 42
+    }
+}
