@@ -9,7 +9,14 @@ struct Account {
 }
 
 fn migrations() -> Vec<sql.Migration> {
-    [sql.Migration { version: 1, name: "accounts", up: "CREATE TABLE accounts(owner VARCHAR PRIMARY KEY, balance BIGINT NOT NULL CHECK (balance >= 0)); INSERT INTO accounts VALUES ('Ada', 100), ('Grace', 50)" }]
+    let up = """
+        CREATE TABLE accounts(
+            owner VARCHAR PRIMARY KEY,
+            balance BIGINT NOT NULL CHECK (balance >= 0)
+        );
+        INSERT INTO accounts VALUES ('Ada', 100), ('Grace', 50);
+        """
+    [sql.Migration { version: 1, name: "accounts", up }]
 }
 
 /// Move money between two accounts. Both updates happen, or neither does.

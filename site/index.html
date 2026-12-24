@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Czernina: DuckDB for Blood</title>
+<meta name="description" content="Run analytical SQL inside your Blood program. A community DuckDB adapter for Blood's sql package.">
+<meta name="theme-color" content="#0b0909">
+<link rel="icon" href="favicon.svg">
+<style>
+:root {
+  --ink: #0b0909; --panel: #141010; --line: #2a2323; --text: #ece7e2; --dim: #8f8683;
+  --red: #e0243f; --yellow: #fff100;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--ink); color: var(--text); font: 15px/1.7 var(--mono); }
+a { color: var(--red); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px; }
+.wrap { max-width: 1190px; margin: 0 auto; padding: 0 24px; }
+
+header { display: flex; justify-content: flex-end; gap: 22px; padding-top: 20px; font-size: 14px; }
+header a { color: var(--dim); }
+header a:hover { color: var(--text); text-decoration: none; }
+
+.hero { padding: 56px 0 40px; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 40px; align-items: center; }
+.brand { display: flex; align-items: center; gap: 16px; margin: 0 0 28px; }
+.brand svg { width: 58px; height: 58px; }
+.brand h1 { margin: 0; color: var(--red); font: 400 clamp(42px, 8vw, 66px)/1 Anton, Impact, "Arial Narrow", sans-serif; letter-spacing: .02em; text-transform: uppercase; }
+.pitch { margin: 0 0 20px; }
+.chip { background: var(--red); color: var(--ink); font-weight: 700; text-transform: uppercase; padding: 1px 5px; white-space: nowrap; }
+.chip.y { background: var(--yellow); }
+.note { color: var(--dim); margin: 0 0 24px; }
+.note em { color: var(--red); font-style: normal; }
+.pills { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 22px; }
+.pill { border: 1px solid var(--line); border-radius: 999px; padding: 9px 22px; color: var(--text); font-weight: 700; }
+.pill:hover { border-color: var(--dim); text-decoration: none; }
+.pill.y { background: var(--yellow); border-color: var(--yellow); color: var(--ink); }
+.bowl { width: 100%; max-width: 300px; }
+.drip { animation: drip 2.6s cubic-bezier(.55, 0, 1, .45) infinite; }
+.ripple { transform-origin: 150px 176px; animation: ripple 2.6s ease-out infinite; }
+@keyframes drip { 0% { transform: translateY(-26px); opacity: 0; } 15% { opacity: 1; } 62% { transform: translateY(96px); opacity: 1; } 63%, 100% { transform: translateY(96px); opacity: 0; } }
+@keyframes ripple { 0%, 60% { transform: scale(.1); opacity: 0; } 64% { opacity: 1; } 100% { transform: scale(1); opacity: 0; } }
+
+section { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 46px; padding: 72px 0 0; }
+h2 { margin: 0 0 12px; font-size: 19px; line-height: 1.4; text-transform: uppercase; letter-spacing: .04em; }
+section > div:first-child p { margin: 0; color: var(--dim); }
+section > div:first-child p b { color: var(--text); font-weight: 400; }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-bottom: 14px; }
+.tabs button { background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--dim); font: inherit; font-size: 14px; letter-spacing: .06em; text-transform: uppercase; padding: 0 0 6px; cursor: pointer; }
+.tabs button[aria-selected="true"] { color: var(--text); border-bottom: 3px solid var(--red); padding-bottom: 4px; }
+pre { margin: 0; font: inherit; font-size: 13.5px; line-height: 1.65; overflow-x: auto; }
+.cmd { display: flex; align-items: flex-start; gap: 14px; background: var(--panel); padding: 16px 20px; }
+.cmd pre { flex: 1; min-width: 0; }
+.copy { background: none; border: 0; color: var(--dim); font: inherit; font-size: 13px; cursor: pointer; }
+.copy:hover { color: var(--yellow); }
+.lead { color: var(--dim); margin: 0 0 14px; }
+.lead b { color: var(--text); font-weight: 400; }
+.code { white-space: pre-wrap; border: 1px solid var(--line); border-bottom: 0; border-radius: 12px 12px 0 0; padding: 20px 22px; }
+.out { background: var(--panel); border: 1px solid var(--line); border-radius: 0 0 12px 12px; padding: 14px 22px; white-space: pre-wrap; }
+.out::before { content: "output"; display: block; color: var(--dim); font-size: 12px; }
+.c { color: var(--dim); } .s { color: #d8c48f; } .k { color: var(--red); } .a { color: var(--yellow); } .t { color: #b9aeaa; } .n { color: #ff8a7a; }
+
+.flow { display: grid; grid-template-columns: 1fr 48px 1.5fr 48px 1fr; align-items: center; }
+.node { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 12px; text-align: center; font-size: 13px; overflow-wrap: anywhere; }
+.core { border-color: var(--yellow); padding: 16px; }
+.core strong { display: block; color: var(--yellow); }
+.core small { color: var(--dim); }
+.wire { height: 1px; background: var(--line); position: relative; }
+.wire::after { content: ""; position: absolute; top: -3px; left: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--red); animation: flow 2.2s linear infinite; }
+@keyframes flow { to { left: calc(100% - 7px); } }
+
+.cards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 18px; margin-top: 30px; }
+.card { grid-column: span 2; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); padding: 22px; }
+.card.wide { grid-column: span 4; }
+.card:hover { border-color: var(--yellow); }
+.card h3 { margin: 0 0 8px; font-size: 15px; }
+.card h3::before { content: "▸ "; color: var(--red); }
+.card p { margin: 0; color: var(--dim); font-size: 13.5px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th { text-align: left; font-weight: 400; color: var(--dim); }
+th, td { padding: 9px 14px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+td:last-child { color: var(--yellow); white-space: nowrap; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { padding: 9px 0; border-bottom: 1px solid var(--line); color: var(--dim); }
+li b { color: var(--text); font-weight: 400; }
+
+footer { margin-top: 90px; border-top: 1px solid var(--line); padding: 26px 0 60px; color: var(--dim); font-size: 13px; }
+
+@media (max-width: 820px) {
+  .code { white-space: pre; }
+  .hero, section { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .bowl { display: none; }
+  .card, .card.wide { grid-column: span 6; }
+  .flow { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .wire { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .drip, .ripple, .wire::after { animation: none; }
+  .ripple, .wire::after { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <a href="#install">install</a>
+  <a href="#examples">examples</a>
+  <a href="#types">types</a>
+  <a href="https://github.com/immannino/czernina">github ↗</a>
+</header>
+
+<main>
+<div class="hero">
+  <div id="install">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><path fill="#e0243f" d="M32 3c7 10 12 17 12 24a12 12 0 0 1-24 0C20 20 25 13 32 3Z"/><path fill="#fff100" d="M6 40h52c-2 12-12 21-26 21S8 52 6 40Z"/></svg>
+      <h1>Czernina</h1>
+    </div>
+    <p class="pitch">
+      run <span class="chip y">analytical sql</span> inside your Blood program.<br>
+      <span class="chip">@derive</span> your rows. <span class="chip">typed</span> errors. <span class="chip">no server</span> to run.<br>
+      a DuckDB adapter for Blood's <b>sql</b> package.
+    </p>
+    <p class="note"><em>early software for a pre-alpha language.</em> tested with Blood 0.0.22 and DuckDB 2.0.1 on Apple Silicon.</p>
+    <div class="tabs" role="tablist"><button role="tab" id="install-t0" aria-controls="install-p0" aria-selected="true" tabindex="0">terminal</button><button role="tab" id="install-t1" aria-controls="install-p1" aria-selected="false" tabindex="-1">agent</button><button role="tab" id="install-t2" aria-controls="install-p2" aria-selected="false" tabindex="-1">package.blood</button></div><div role="tabpanel" id="install-p0" aria-labelledby="install-t0"><div class="cmd"><pre><code>brew install duckdb
+blood pkg add sql --caps Clock
+blood pkg add github:immannino/czernina@v0.1.0 --caps Clock --allow-ffi</code></pre><button class="copy" type="button">copy</button></div></div><div role="tabpanel" id="install-p1" aria-labelledby="install-t1" hidden><div class="cmd"><pre><code>Add Czernina from https://github.com/immannino/czernina to this Blood project and read its README.</code></pre><button class="copy" type="button">copy</button></div></div><div role="tabpanel" id="install-p2" aria-labelledby="install-t2" hidden><div class="cmd"><pre><code>deps: [
+    Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    Dep { name: "czernina", source: .Git { url: "https://github.com/immannino/czernina.git", tag: "v0.1.0" },
+          caps: [.Clock], allow_ffi: true }
+]</code></pre><button class="copy" type="button">copy</button></div></div>
+    <p class="note" style="margin:10px 0 0;font-size:13px">Intel Homebrew on an Apple Silicon Mac? it won't link; <a href="https://github.com/immannino/czernina#install">see the docs</a>.</p>
+    <div class="pills">
+      <a class="pill y" href="#examples">see it run</a>
+      <a class="pill" href="https://github.com/immannino/czernina#readme">read the docs</a>
+    </div>
+  </div>
+  <svg class="bowl" viewBox="0 0 300 300" role="img" aria-label="A red drop falling into a yellow bowl">
+    <path class="drip" fill="#e0243f" d="M150 40c11 16 19 27 19 38a19 19 0 0 1-38 0c0-11 8-22 19-38Z"/>
+    <ellipse cx="150" cy="176" rx="118" ry="24" fill="#4a0d17"/>
+    <ellipse class="ripple" cx="150" cy="176" rx="74" ry="14" fill="none" stroke="#e0243f" stroke-width="3"/>
+    <path fill="#fff100" d="M32 176c0 13 53 24 118 24s118-11 118-24c-6 52-52 90-118 90S38 228 32 176Z"/>
+    <ellipse cx="150" cy="176" rx="118" ry="24" fill="none" stroke="#fff100" stroke-width="7"/>
+    <path fill="#fff100" d="M112 262h76l10 18h-96Z"/>
+  </svg>
+</div>
+
+<section>
+  <div>
+    <h2>In process</h2>
+    <p>your program and the database are <b>one process</b>. point SQL at a file and get typed rows back.</p>
+  </div>
+  <div>
+    <div class="flow">
+      <div class="node">CSV · JSON<br>Parquet</div>
+      <div class="wire" aria-hidden="true"></div>
+      <div class="node core"><small>your Blood app</small><strong>czernina</strong><small>→ C shim → libduckdb</small></div>
+      <div class="wire" aria-hidden="true"></div>
+      <div class="node">structs<br>files</div>
+    </div>
+    <div class="cards">
+      <div class="card wide"><h3>rows are structs</h3><p>@derive(sql.Row), sql"..." queries and bound parameters work as they do with Blood's SQLite and PostgreSQL adapters.</p></div>
+      <div class="card"><h3>reads your files</h3><p>query CSV and Parquet in place. export with COPY.</p></div>
+      <div class="card"><h3>transactions</h3><p>sql.tx commits or rolls back. sql.migrate applies each version once.</p></div>
+      <div class="card"><h3>clear errors</h3><p>sql.Error to match on, and DuckDB's own message to read.</p></div>
+      <div class="card"><h3>no leaked handles</h3><p>connections and statements are linear types. a database closes when its provide block ends.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="examples">
+  <div>
+    <h2>Examples</h2>
+    <p>four programs from the repository, with <b>the output they print</b>.</p>
+  </div>
+  <div><div class="tabs" role="tablist"><button role="tab" id="ex-t0" aria-controls="ex-p0" aria-selected="true" tabindex="0">quickstart</button><button role="tab" id="ex-t1" aria-controls="ex-p1" aria-selected="false" tabindex="-1">csv → parquet</button><button role="tab" id="ex-t2" aria-controls="ex-p2" aria-selected="false" tabindex="-1">transactions</button><button role="tab" id="ex-t3" aria-controls="ex-p3" aria-selected="false" tabindex="-1">errors</button></div><div role="tabpanel" id="ex-p0" aria-labelledby="ex-t0"><p class="lead">rows into structs, with a bound parameter. <b>▸ blood run quickstart.main</b></p><pre class="code"><code><span class="k">namespace</span> quickstart
+
+<span class="a">@derive</span>(<span class="t">sql.Row</span>)
+<span class="k">struct</span> Sales {
+    city: <span class="t">str</span>,
+    total: <span class="t">i64</span>,
+}
+
+<span class="k">pub</span> <span class="k">fn</span> main() -&gt; <span class="t">u8</span> <span class="k">needs</span> { std.sys.Stdio } {
+    <span class="k">try</span> {
+        <span class="k">provide</span> { czernina.Sys, czernina.Memory } {
+            sql.exec_script(<span class="s">"""
+                CREATE TABLE orders AS
+                SELECT CASE WHEN i % 2 = 0 THEN 'Kraków' ELSE 'Gdańsk' END AS city, i AS amount
+                FROM range(1000) t(i)
+                """</span>)?
+            <span class="k">let</span> query = <span class="s">"""
+                SELECT city, sum(amount) AS total FROM orders
+                WHERE amount &gt;= ?
+                GROUP BY city ORDER BY total DESC
+                """</span>
+            <span class="k">for</span> row <span class="k">in</span> sql.query_as&lt;Sales&gt;(query, [sql.int(<span class="n">500</span>)])? {
+                std.sys.Stdio.write_out(<span class="s">"${row.city}: ${row.total}\n"</span>)?
+            }
+        }
+        <span class="n">0</span>
+    } <span class="k">catch</span> {
+        e =&gt; {
+            std.sys.Stdio.eprintln(<span class="s">"quickstart: failed"</span>)
+            <span class="n">1</span>
+        }
+    }
+}</code></pre><pre class="out" aria-label="output"><code>Gdańsk: 187500
+Kraków: 187250</code></pre></div><div role="tabpanel" id="ex-p1" aria-labelledby="ex-t1" hidden><p class="lead">SQL straight over a CSV file. no import step. <b>▸ blood run analytics.main</b></p><pre class="code"><code><span class="k">namespace</span> analytics
+
+<span class="a">@derive</span>(<span class="t">sql.Row</span>)
+<span class="k">struct</span> Dish {
+    dish: <span class="t">str</span>,
+    portions: <span class="t">i64</span>,
+    revenue: <span class="t">str</span>,
+}
+
+<span class="k">pub</span> <span class="k">fn</span> main() -&gt; <span class="t">u8</span> <span class="k">needs</span> { std.sys.Stdio } {
+    <span class="k">try</span> {
+        <span class="k">provide</span> { czernina.Sys, czernina.Memory } {
+            sql.exec_script(<span class="s">"""
+                CREATE VIEW by_dish AS
+                SELECT dish, sum(quantity) AS portions, sum(quantity * price)::DECIMAL(10, 2) AS revenue
+                FROM read_csv('data/orders.csv')
+                GROUP BY dish
+                """</span>)?
+            <span class="k">for</span> d <span class="k">in</span> sql.query_as&lt;Dish&gt;(<span class="s">"SELECT * FROM by_dish ORDER BY revenue DESC"</span>, [])? {
+                std.sys.Stdio.write_out(<span class="s">"${d.dish}: ${d.portions} portions, ${d.revenue}\n"</span>)?
+            }
+            sql.exec_script(<span class="s">"COPY by_dish TO 'by_dish.parquet'"</span>)?
+            <span class="k">let</span> saved = sql.scalar&lt;<span class="t">i64</span>&gt;(<span class="s">"SELECT count(*) FROM 'by_dish.parquet'"</span>, [])?
+            std.sys.Stdio.write_out(<span class="s">"wrote $saved rows to by_dish.parquet\n"</span>)?
+        }
+        <span class="n">0</span>
+    } <span class="k">catch</span> {
+        e =&gt; {
+            std.sys.Stdio.eprintln(<span class="s">"analytics: failed (run it from the examples folder)"</span>)
+            <span class="n">1</span>
+        }
+    }
+}</code></pre><pre class="out" aria-label="output"><code>pierogi: 9 portions, 220.50
+czernina: 8 portions, 168.00
+żurek: 3 portions, 54.00
+wrote 3 rows to by_dish.parquet</code></pre></div><div role="tabpanel" id="ex-p2" aria-labelledby="ex-t2" hidden><p class="lead">a database file, a migration, and a transfer that rolls back. <b>▸ blood run ledger.main</b></p><pre class="code"><code><span class="k">namespace</span> ledger
+
+<span class="a">@derive</span>(<span class="t">sql.Row</span>)
+<span class="k">struct</span> Account {
+    owner: <span class="t">str</span>,
+    balance: <span class="t">i64</span>,
+}
+
+<span class="k">fn</span> migrations() -&gt; <span class="t">Vec</span>&lt;<span class="t">sql.Migration</span>&gt; {
+    <span class="k">let</span> up = <span class="s">"""
+        CREATE TABLE accounts(
+            owner VARCHAR PRIMARY KEY,
+            balance BIGINT NOT NULL CHECK (balance &gt;= 0)
+        );
+        INSERT INTO accounts VALUES ('Ada', 100), ('Grace', 50);
+        """</span>
+    [<span class="t">sql.Migration</span> { version: <span class="n">1</span>, name: <span class="s">"accounts"</span>, up }]
+}
+
+<span class="c">/// Move money between two accounts. Both updates happen, or neither does.</span>
+<span class="k">fn</span> transfer(from: <span class="t">str</span>, to: <span class="t">str</span>, amount: <span class="t">i64</span>) <span class="k">needs</span> { <span class="t">sql.Db</span> } <span class="k">fails</span> { <span class="t">sql.Error</span> } {
+    sql.tx(|<span class="k">mut</span> tx: <span class="t">sql.Tx</span>| {
+        <span class="k">let</span> _ = tx.exec(<span class="s">sql"UPDATE accounts SET balance = balance + $amount WHERE owner = $to"</span>)?
+        <span class="k">let</span> _ = tx.exec(<span class="s">sql"UPDATE accounts SET balance = balance - $amount WHERE owner = $from"</span>)?
+    })?
+}
+
+<span class="k">pub</span> <span class="k">fn</span> main() -&gt; <span class="t">u8</span> <span class="k">needs</span> { std.sys.Stdio } {
+    <span class="k">try</span> {
+        <span class="k">provide</span> { czernina.Sys, czernina.Open(<span class="s">"ledger.duckdb"</span>) } {
+            <span class="k">let</span> applied = sql.migrate(migrations().view_of())?
+            std.sys.Stdio.write_out(<span class="s">"applied $applied migration(s)\n"</span>)?
+
+            transfer(<span class="s">"Ada"</span>, <span class="s">"Grace"</span>, <span class="n">30</span>)?
+            <span class="k">let</span> too_much: <span class="t">Result</span>&lt;(), <span class="t">sql.Error</span>&gt; = <span class="k">try</span> transfer(<span class="s">"Ada"</span>, <span class="s">"Grace"</span>, <span class="n">1_000</span>)
+            <span class="k">if</span> too_much.is_err() {
+                std.sys.Stdio.write_out(<span class="s">"refused: ${czernina.Duckdb.last_error()}\n"</span>)?
+            }
+
+            <span class="k">for</span> a <span class="k">in</span> sql.query_as&lt;Account&gt;(<span class="s">"SELECT owner, balance FROM accounts ORDER BY owner"</span>, [])? {
+                std.sys.Stdio.write_out(<span class="s">"${a.owner}: ${a.balance}\n"</span>)?
+            }
+        }
+        <span class="n">0</span>
+    } <span class="k">catch</span> {
+        e =&gt; {
+            std.sys.Stdio.eprintln(<span class="s">"ledger: failed"</span>)
+            <span class="n">1</span>
+        }
+    }
+}</code></pre><pre class="out" aria-label="output"><code>applied 1 migration(s)
+refused: Constraint Error: CHECK constraint failed on table "accounts" with expression CHECK((balance &gt;= 0))
+Ada: 70
+Grace: 80</code></pre></div><div role="tabpanel" id="ex-p3" aria-labelledby="ex-t3" hidden><p class="lead">match on sql.Error, then read what DuckDB said. <b>▸ blood run errors.main</b></p><pre class="code"><code><span class="k">namespace</span> errors
+
+<span class="k">fn</span> describe(e: <span class="t">sql.Error</span>) -&gt; <span class="t">str</span> {
+    <span class="k">match</span> e {
+        .UniqueViolation =&gt; <span class="s">"unique violation"</span>,
+        .Syntax { .. } =&gt; <span class="s">"bad SQL"</span>,
+        .Decode =&gt; <span class="s">"value does not fit"</span>,
+        _ =&gt; <span class="s">"other"</span>,
+    }
+}
+
+<span class="k">fn</span> attempt(query: <span class="t">str</span>) <span class="k">needs</span> { <span class="t">sql.Db</span>, czernina.Duckdb, std.sys.Stdio } <span class="k">fails</span> { std.sys.IoError } {
+    <span class="k">let</span> outcome: <span class="t">Result</span>&lt;<span class="t">i64</span>, <span class="t">sql.Error</span>&gt; = <span class="k">try</span> sql.exec(query, [])
+    <span class="k">match</span> outcome {
+        .Ok(changed) =&gt; std.sys.Stdio.write_out(<span class="s">"ok, $changed row(s)\n"</span>)?,
+        .Err(e) =&gt; {
+            <span class="k">let</span> first_line = czernina.Duckdb.last_error().lines()[<span class="n">0</span>].clone()
+            std.sys.Stdio.write_out(<span class="s">"${describe(e)}: $first_line\n"</span>)?
+        }
+    }
+}
+
+<span class="k">pub</span> <span class="k">fn</span> main() -&gt; <span class="t">u8</span> <span class="k">needs</span> { std.sys.Stdio } {
+    <span class="k">try</span> {
+        <span class="k">provide</span> { czernina.Sys, czernina.Memory } {
+            sql.exec_script(<span class="s">"CREATE TABLE ducks(name VARCHAR PRIMARY KEY)"</span>)?
+            attempt(<span class="s">"INSERT INTO ducks VALUES ('Mallory')"</span>)?
+            attempt(<span class="s">"INSERT INTO ducks VALUES ('Mallory')"</span>)?
+            attempt(<span class="s">"SELECT * FROM geese"</span>)?
+        }
+        <span class="n">0</span>
+    } <span class="k">catch</span> {
+        e =&gt; {
+            std.sys.Stdio.eprintln(<span class="s">"errors: failed"</span>)
+            <span class="n">1</span>
+        }
+    }
+}</code></pre><pre class="out" aria-label="output"><code>ok, 1 row(s)
+unique violation: Constraint Error: Duplicate key "name: Mallory" violates primary key constraint.
+bad SQL: Catalog Error: Table with name geese does not exist!</code></pre></div></div>
+</section>
+
+<section id="types">
+  <div>
+    <h2>Types</h2>
+    <p>what a DuckDB column turns into. nothing is <b>silently truncated</b>.</p>
+  </div>
+  <table>
+    <thead><tr><th>DuckDB</th><th>Blood sql.Val</th></tr></thead>
+    <tbody>
+      <tr><td>BOOLEAN</td><td>Bool</td></tr>
+      <tr><td>integers, including HUGEINT and UBIGINT (outside i64: an error)</td><td>Int</td></tr>
+      <tr><td>FLOAT, DOUBLE</td><td>Real</td></tr>
+      <tr><td>VARCHAR, ENUM</td><td>Text</td></tr>
+      <tr><td>BLOB</td><td>Bytes</td></tr>
+      <tr><td>date, time, timestamp, INTERVAL, DECIMAL, UUID</td><td>Text</td></tr>
+      <tr><td>LIST, STRUCT, MAP and other nested types (CAST to VARCHAR)</td><td>error</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <div>
+    <h2>Know before you use it</h2>
+    <p>the limits of <b>v0.1</b>.</p>
+  </div>
+  <ul>
+    <li><b>SQL is not sandboxed.</b> DuckDB can read and write files and reach the network, whatever Blood capabilities you grant. never run untrusted SQL.</li>
+    <li><b>native code.</b> it needs <code>allow_ffi</code> and a system <code>libduckdb</code>.</li>
+    <li><b>no nested transactions.</b> DuckDB has no savepoints.</li>
+    <li><b>one connection</b> per database, one statement per query.</li>
+    <li><b>results are copied in full.</b> no streaming, bulk append or Arrow yet.</li>
+    <li><b>Linux is configured, not tested.</b></li>
+  </ul>
+</section>
+</main>
+
+<footer>
+  czernina is a Polish duck blood soup. this is a community project: it is not affiliated with or endorsed by the DuckDB Foundation or the authors of Blood. DuckDB is a trademark of the DuckDB Foundation.
+</footer>
+</div>
+
+<script>
+document.querySelectorAll('[role=tablist]').forEach(function (list) {
+  var tabs = Array.from(list.children);
+  function pick(tab) {
+    tabs.forEach(function (t) {
+      var on = t === tab;
+      t.setAttribute('aria-selected', on);
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+    });
+  }
+  list.addEventListener('click', function (e) { if (e.target.role === 'tab' || e.target.getAttribute('role') === 'tab') pick(e.target); });
+  list.addEventListener('keydown', function (e) {
+    var step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    var next = tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
+    pick(next);
+    next.focus();
+  });
+});
+document.querySelectorAll('.copy').forEach(function (button) {
+  button.addEventListener('click', function () {
+    navigator.clipboard.writeText(button.previousElementSibling.innerText).then(function () {
+      button.textContent = 'copied';
+    }, function () {
+      button.textContent = 'select and copy';
+    });
+    setTimeout(function () { button.textContent = 'copy'; }, 1600);
+  });
+});
+</script>
+</body>
+</html>

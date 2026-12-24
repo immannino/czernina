@@ -118,3 +118,12 @@ as parameters instead of building them into the query.
 blood test && blood check && blood lint
 (cd examples && blood run quickstart.main)
 ```
+
+## Website
+
+`site/` is a static page. Edit `site/template.html`, then:
+
+```sh
+python3 site/build.py
+python3 -m http.server 8765 --directory site
+```
