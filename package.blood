@@ -2,7 +2,6 @@
 Package {
     name: "czernina"
     version: "0.1.0"
-    toolchain: "0.0.22"
     src: "."
     caps: [.Clock]
     test_caps: [.Env, .Fs]

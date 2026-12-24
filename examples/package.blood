@@ -1,0 +1,8 @@
+/// Runnable programs that use Czernina from this checkout. See `README.md`.
+Package {
+    name: "examples"
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "czernina", source: .Path { path: ".." }, caps: [.Clock], allow_ffi: true }
+    ]
+}

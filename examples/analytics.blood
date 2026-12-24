@@ -1,0 +1,35 @@
+/// Query a CSV file with no import step, then write the result as Parquet.
+/// Run from `examples/` with `blood run analytics.main`.
+namespace analytics
+
+@derive(sql.Row)
+struct Dish {
+    dish: str,
+    portions: i64,
+    revenue: str,
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { czernina.Sys, czernina.Memory } {
+            sql.exec_script("""
+                CREATE VIEW by_dish AS
+                SELECT dish, sum(quantity) AS portions, sum(quantity * price)::DECIMAL(10, 2) AS revenue
+                FROM read_csv('data/orders.csv')
+                GROUP BY dish
+                """)?
+            for d in sql.query_as<Dish>("SELECT * FROM by_dish ORDER BY revenue DESC", [])? {
+                std.sys.Stdio.write_out("${d.dish}: ${d.portions} portions, ${d.revenue}\n")?
+            }
+            sql.exec_script("COPY by_dish TO 'by_dish.parquet'")?
+            let saved = sql.scalar<i64>("SELECT count(*) FROM 'by_dish.parquet'", [])?
+            std.sys.Stdio.write_out("wrote $saved rows to by_dish.parquet\n")?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("analytics: failed (run it from the examples folder)")
+            1
+        }
+    }
+}

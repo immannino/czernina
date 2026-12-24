@@ -1,0 +1,40 @@
+/// Tell failures apart by `sql.Error`, and read DuckDB's own message.
+/// Run with `blood run errors.main`.
+namespace errors
+
+fn describe(e: sql.Error) -> str {
+    match e {
+        .UniqueViolation => "unique violation",
+        .Syntax { .. } => "bad SQL",
+        .Decode => "value does not fit",
+        _ => "other",
+    }
+}
+
+fn attempt(query: str) needs { sql.Db, czernina.Duckdb, std.sys.Stdio } fails { std.sys.IoError } {
+    let outcome: Result<i64, sql.Error> = try sql.exec(query, [])
+    match outcome {
+        .Ok(changed) => std.sys.Stdio.write_out("ok, $changed row(s)\n")?,
+        .Err(e) => {
+            let first_line = czernina.Duckdb.last_error().lines()[0].clone()
+            std.sys.Stdio.write_out("${describe(e)}: $first_line\n")?
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { czernina.Sys, czernina.Memory } {
+            sql.exec_script("CREATE TABLE ducks(name VARCHAR PRIMARY KEY)")?
+            attempt("INSERT INTO ducks VALUES ('Mallory')")?
+            attempt("INSERT INTO ducks VALUES ('Mallory')")?
+            attempt("SELECT * FROM geese")?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("errors: failed")
+            1
+        }
+    }
+}

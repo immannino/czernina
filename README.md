@@ -66,6 +66,8 @@ Always provide `czernina.Sys` (the native bindings) together with a database lay
 
 Both close the database when the `provide` block ends.
 
+See [`examples/`](examples/README.md) for CSV and Parquet, migrations and transactions, and error handling.
+
 ## Error messages
 
 `sql.Error` carries no text. DuckDB's message is in `czernina.Duckdb.last_error()`, inside the
@@ -114,4 +116,5 @@ as parameters instead of building them into the query.
 
 ```sh
 blood test && blood check && blood lint
+(cd examples && blood run quickstart.main)
 ```

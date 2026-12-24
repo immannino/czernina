@@ -1,0 +1,46 @@
+/// A database file with migrations and a transaction that rolls back.
+/// Run with `blood run ledger.main`. It keeps `ledger.duckdb` between runs.
+namespace ledger
+
+@derive(sql.Row)
+struct Account {
+    owner: str,
+    balance: i64,
+}
+
+fn migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 1, name: "accounts", up: "CREATE TABLE accounts(owner VARCHAR PRIMARY KEY, balance BIGINT NOT NULL CHECK (balance >= 0)); INSERT INTO accounts VALUES ('Ada', 100), ('Grace', 50)" }]
+}
+
+/// Move money between two accounts. Both updates happen, or neither does.
+fn transfer(from: str, to: str, amount: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| {
+        let _ = tx.exec(sql"UPDATE accounts SET balance = balance + $amount WHERE owner = $to")?
+        let _ = tx.exec(sql"UPDATE accounts SET balance = balance - $amount WHERE owner = $from")?
+    })?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { czernina.Sys, czernina.Open("ledger.duckdb") } {
+            let applied = sql.migrate(migrations().view_of())?
+            std.sys.Stdio.write_out("applied $applied migration(s)\n")?
+
+            transfer("Ada", "Grace", 30)?
+            let too_much: Result<(), sql.Error> = try transfer("Ada", "Grace", 1_000)
+            if too_much.is_err() {
+                std.sys.Stdio.write_out("refused: ${czernina.Duckdb.last_error()}\n")?
+            }
+
+            for a in sql.query_as<Account>("SELECT owner, balance FROM accounts ORDER BY owner", [])? {
+                std.sys.Stdio.write_out("${a.owner}: ${a.balance}\n")?
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("ledger: failed")
+            1
+        }
+    }
+}

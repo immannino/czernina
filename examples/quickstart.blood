@@ -1,0 +1,27 @@
+/// Query an in-memory database into structs.
+/// Run with `blood run quickstart.main`.
+namespace quickstart
+
+@derive(sql.Row)
+struct Sales {
+    city: str,
+    total: i64,
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { czernina.Sys, czernina.Memory } {
+            sql.exec_script("CREATE TABLE orders AS SELECT CASE WHEN i % 2 = 0 THEN 'Kraków' ELSE 'Gdańsk' END AS city, i AS amount FROM range(1000) t(i)")?
+            let query = "SELECT city, sum(amount) AS total FROM orders WHERE amount >= ? GROUP BY city ORDER BY total DESC"
+            for row in sql.query_as<Sales>(query, [sql.int(500)])? {
+                std.sys.Stdio.write_out("${row.city}: ${row.total}\n")?
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("quickstart: failed")
+            1
+        }
+    }
+}
