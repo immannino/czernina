@@ -1,0 +1,240 @@
+namespace czernina
+
+priv fn failure<T>(move r: Result<T, sql.Error>) -> Option<sql.Error> {
+    match move r {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+priv fn text(query: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql.scalar<str>(query, [])?
+}
+
+@derive(sql.Row, Show)
+struct Order {
+    customer: str,
+    total: i64,
+    note: Option<str>,
+}
+
+test "@derive(sql.Row) decodes rows, including NULL into Option" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE orders(customer VARCHAR, total BIGINT, note VARCHAR); INSERT INTO orders VALUES ('Acme', 45, 'rush'), ('Beacon', 180, NULL)")?
+        let rows = sql.query_as<Order>("SELECT customer, total, note FROM orders ORDER BY total", [])?
+        assert rows.len() == 2
+        assert rows[0].customer == "Acme" && rows[0].total == 45
+        assert (rows[0].note ?? "") == "rush"
+        assert rows[1].note.is_none()
+    }
+}
+
+test "every parameter type round-trips" {
+    provide { Sys, Memory } {
+        assert sql.scalar<i64>("SELECT ?::BIGINT", [sql.int(-9_000_000_000)])? == -9_000_000_000
+        assert sql.scalar<f64>("SELECT ?::DOUBLE", [sql.Val.Real(2.5)])? == 2.5
+        assert sql.scalar<bool>("SELECT ?::BOOLEAN", [sql.bool(true)])?
+        assert sql.scalar<str>("SELECT ?::VARCHAR", [sql.text("zupa 🦆, longer than twelve bytes")])? == "zupa 🦆, longer than twelve bytes"
+        assert sql.scalar<str>("SELECT ?::VARCHAR", [sql.text("")])? == ""
+        assert sql.scalar_opt<i64>("SELECT ?::BIGINT", [sql.null()])?.is_none()
+        let blob: Vec<u8> = [0, 1, 255]
+        assert sql.scalar<i64>("SELECT octet_length(?::BLOB)", [sql.Val.Bytes(blob.clone())])? == 3
+        assert sql.scalar<str>("SELECT hex(?::BLOB)", [sql.Val.Bytes(blob)])? == "0001FF"
+    }
+}
+
+test "numbered parameters bind by number and the count must match" {
+    provide { Sys, Memory } {
+        assert sql.scalar<str>("SELECT $2::VARCHAR || $1::VARCHAR || $2::VARCHAR", [sql.text("a"), sql.text("b")])? == "bab"
+        assert failure(try sql.exec("SELECT ?, ?", [sql.int(1)])) == .Some(sql.Error.Usage)
+        assert Duckdb.last_error() == "statement takes 2 parameters but 1 were given"
+    }
+}
+
+test "narrow and wide integers become Int when they fit" {
+    provide { Sys, Memory } {
+        assert sql.scalar<i64>("SELECT (-128)::TINYINT", [])? == -128
+        assert sql.scalar<i64>("SELECT 4294967295::UINTEGER", [])? == 4294967295
+        assert sql.scalar<i64>("SELECT sum(x) FROM range(10) t(x)", [])? == 45
+        assert sql.scalar<i64>("SELECT (-5)::HUGEINT", [])? == -5
+        assert sql.scalar<i64>("SELECT (-9223372036854775808)::HUGEINT", [])? == std.i64.MIN
+        assert failure(try sql.scalar<i64>("SELECT 9223372036854775808::HUGEINT AS big", [])) == .Some(sql.Error.Decode)
+        assert Duckdb.last_error().contains("`big`")
+        assert failure(try sql.scalar<i64>("SELECT 18446744073709551615::UBIGINT", [])) == .Some(sql.Error.Decode)
+    }
+}
+
+test "temporal, decimal, UUID and enum values arrive as text" {
+    provide { Sys, Memory } {
+        assert text("SELECT DATE '2026-12-24'")? == "2026-12-24"
+        assert text("SELECT TIME '13:05:09.5'")? == "13:05:09.5"
+        assert text("SELECT TIMESTAMP '2026-12-24 13:05:09.123456'")? == "2026-12-24 13:05:09.123456"
+        assert text("SELECT TIMESTAMPTZ '2026-12-24 13:05:09+00'")?.starts_with("2026-12-24 ")
+        assert text("SELECT INTERVAL 3 DAY")? == "3 days"
+        assert text("SELECT -1.50::DECIMAL(4,2)")? == "-1.50"
+        assert text("SELECT 123456789.000001::DECIMAL(18,6)")? == "123456789.000001"
+        assert text("SELECT 12345678901234567890.5::DECIMAL(38,1)")? == "12345678901234567890.5"
+        assert text("SELECT 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6'::UUID")? == "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
+        sql.exec_script("CREATE TYPE mood AS ENUM ('sad', 'happy')")?
+        assert text("SELECT 'happy'::mood")? == "happy"
+    }
+}
+
+test "nested types are refused with the column named" {
+    provide { Sys, Memory } {
+        assert failure(try sql.exec_script("SELECT 1")) == .None
+        assert failure(try sql.scalar<str>("SELECT [1, 2] AS xs", [])) == .Some(sql.Error.Decode)
+        assert Duckdb.last_error().contains("`xs`")
+    }
+}
+
+test "results larger than one chunk keep every row and NULL" {
+    provide { Sys, Memory } {
+        let rows = sql.query_as<Order>("SELECT 'customer number ' || x AS customer, x AS total, CASE WHEN x % 3 = 0 THEN NULL ELSE 'n' END AS note FROM range(10000) t(x) ORDER BY x", [])?
+        assert rows.len() == 10000
+        assert rows[9999].customer == "customer number 9999" && rows[9999].note.is_none()
+        assert rows[9998].note.is_some()
+    }
+}
+
+test "errors map onto sql.Error and keep DuckDB's message" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE p(id INTEGER PRIMARY KEY, name VARCHAR NOT NULL); CREATE TABLE c(p INTEGER REFERENCES p(id)); INSERT INTO p VALUES (1, 'a')")?
+        assert failure(try sql.exec("SELEC 1", [])) == .Some(sql.Error.Syntax { at: 0 })
+        assert failure(try sql.exec("SELECT * FROM missing", [])) == .Some(sql.Error.Syntax { at: 0 })
+        assert Duckdb.last_error().contains("missing")
+        assert failure(try sql.exec("INSERT INTO p VALUES (1, 'b')", [])) == .Some(sql.Error.UniqueViolation)
+        assert failure(try sql.exec("INSERT INTO c VALUES (9)", [])) == .Some(sql.Error.ForeignKeyViolation)
+        assert failure(try sql.exec("INSERT INTO p VALUES (2, NULL)", [])) == .Some(sql.Error.Constraint)
+        assert failure(try sql.exec("SELECT CAST(? AS INTEGER)", [sql.text("x")])) == .Some(sql.Error.Decode)
+        assert failure(try sql.exec("", [])) == .Some(sql.Error.Usage)
+    }
+}
+
+test "a query holding two statements runs neither" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(x INTEGER)")?
+        assert failure(try sql.exec("INSERT INTO t VALUES (1); SELECT 1", [])) == .Some(sql.Error.Usage)
+        assert sql.scalar<i64>("SELECT count(*) FROM t", [])? == 0
+    }
+}
+
+test "exec counts changed rows and RETURNING gives them back" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(x BIGINT)")?
+        assert sql.exec("INSERT INTO t VALUES (1), (2), (3)", [])? == 3
+        assert sql.exec("UPDATE t SET x = x + 10 WHERE x > 1", [])? == 2
+        assert sql.exec("DELETE FROM t WHERE x = 1", [])? == 1
+        assert sql.query_as<Order>("INSERT INTO t VALUES (7) RETURNING 'r' AS customer, x AS total, NULL AS note", [])?.len() == 1
+    }
+}
+
+priv fn count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar<i64>("SELECT count(*) FROM t", [])?
+}
+
+test "transactions commit, roll back, and exclude outside statements" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(x BIGINT PRIMARY KEY)")?
+
+        let kept = sql.Db.begin(.Deferred)?
+        let _ = sql.Db.run(.In(kept), .Exec, "INSERT INTO t VALUES (1)", [], 0)?
+        assert failure(try count()) == .Some(sql.Error.Busy)
+        assert failure(try sql.Db.begin(.Deferred)) == .Some(sql.Error.Busy)
+        sql.Db.commit(kept)?
+        assert count()? == 1
+        assert failure(try sql.Db.commit(kept)) == .Some(sql.Error.Transaction)
+
+        let dropped = sql.Db.begin(.Immediate)?
+        let _ = sql.Db.run(.In(dropped), .Exec, "INSERT INTO t VALUES (2)", [], 0)?
+        sql.Db.rollback(dropped)?
+        assert count()? == 1
+    }
+}
+
+test "a failed statement cannot be committed and leaves the database usable" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(x BIGINT PRIMARY KEY)")?
+        let id = sql.Db.begin(.Deferred)?
+        let _ = sql.Db.run(.In(id), .Exec, "INSERT INTO t VALUES (1)", [], 0)?
+        assert failure(try sql.Db.run(.In(id), .Exec, "INSERT INTO t VALUES (1)", [], 0)) == .Some(sql.Error.UniqueViolation)
+        let _ = try sql.Db.commit(id)
+        assert count()? == 0
+        let next = sql.Db.begin(.Deferred)?
+        sql.Db.commit(next)?
+    }
+}
+
+test "nested transactions are refused" {
+    provide { Sys, Memory } {
+        let id = sql.Db.begin(.Deferred)?
+        assert failure(try sql.Db.run_savepoint(id, .Save, 1)) == .Some(sql.Error.Usage)
+        assert Duckdb.last_error().contains("savepoints")
+        sql.Db.rollback(id)?
+    }
+}
+
+test "migrations apply once" {
+    provide { Sys, Memory } {
+        let migrations: Vec<sql.Migration> = [
+            sql.Migration { version: 1, name: "create", up: "CREATE TABLE t(x BIGINT); INSERT INTO t VALUES (1)" },
+            sql.Migration { version: 2, name: "more", up: "INSERT INTO t VALUES (2)" },
+        ]
+        assert sql.migrate(migrations.view_of())? == 2
+        assert sql.migrate(migrations.view_of())? == 0
+        assert count()? == 2
+    }
+}
+
+priv fn write_then_reopen(path: str) -> i64 needs { Sys } fails { sql.Error } {
+    provide { Open(path) } {
+        sql.exec_script("CREATE TABLE t(x BIGINT); INSERT INTO t VALUES (1), (2)")?
+    }
+    provide { Open(path) } {
+        count()?
+    }
+}
+
+test "Open keeps data in its file between scopes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("czernina")?
+        let path = std.path.join(dir.path(), "soup.duckdb")
+        let found: Result<i64, sql.Error> = try {
+            provide { Sys } { write_then_reopen(path)? }
+        }
+        std.r#test.TempDir.close(move dir)?
+        assert (found.ok() ?? 0) == 2
+    }
+}
+
+test "Open reports a path it cannot use" {
+    let opened: Result<(), sql.Error> = try {
+        provide { Sys, Open("/no/such/directory/soup.duckdb") } {}
+    }
+    assert failure(move opened) == .Some(sql.Error.Connection)
+}
+
+priv fn insert_two() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("INSERT INTO t VALUES (2)", [])?
+}
+
+test "sql.tx commits on success, rolls back on failure, and InTx runs existing functions" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(x BIGINT PRIMARY KEY)")?
+        let total = sql.tx(|mut tx: sql.Tx| -> i64 {
+            let _ = tx.exec(sql"INSERT INTO t VALUES (1)")?
+            provide { sql.InTx(tx.id()) } { insert_two()? }
+            tx.scalar<i64>(sql"SELECT count(*) FROM t")?
+        })?
+        assert total == 2
+
+        let failed: Result<(), sql.Error> = try {
+            sql.tx(|mut tx: sql.Tx| {
+                let _ = tx.exec(sql"INSERT INTO t VALUES (3)")?
+                let _ = tx.exec(sql"INSERT INTO t VALUES (1)")?
+            })?
+        }
+        assert failure(move failed) == .Some(sql.Error.UniqueViolation)
+        assert count()? == 2
+    }
+}

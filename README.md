@@ -1,0 +1,117 @@
+# Czernina
+
+[DuckDB](https://duckdb.org) for [Blood](https://blood-lang.org): an adapter for Blood's `sql` package, so
+`@derive(sql.Row)`, `sql"..."` queries, transactions and migrations work against DuckDB.
+Named after the Polish duck blood soup.
+
+Early software for a pre-alpha language. Tested with **Blood 0.0.22** and **DuckDB 2.0.1** on
+Apple Silicon (macOS 15). Linux is configured but not tested.
+
+## Install
+
+1. Install `libduckdb` where the linker looks, `/opt/homebrew` or `/usr/local`:
+
+   - macOS: `brew install duckdb`. Check that `brew --prefix` says `/opt/homebrew`. An Intel
+     Homebrew under `/usr/local` builds x86_64 libraries, which Blood cannot link. In that case
+     download `duckdb-shared-libs-osx-arm64.tar.gz` from the
+     [DuckDB release](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) and copy
+     `libduckdb.dylib` to `/usr/local/lib` and `duckdb.h` to `/usr/local/include`.
+   - Linux: copy the same two files from the Linux archive to `/usr/local/lib` and
+     `/usr/local/include`.
+
+2. Add the packages, `sql` first:
+
+   ```sh
+   blood pkg add sql --caps Clock
+   blood pkg add github:immannino/czernina@v0.1.0 --caps Clock --allow-ffi
+   ```
+
+`--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
+calls into `libduckdb`. That native code runs with your program's full privileges.
+
+## Use
+
+```blood
+namespace app
+
+@derive(sql.Row)
+struct Sales {
+    city: str,
+    total: i64,
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { czernina.Sys, czernina.Memory } {
+            sql.exec_script("CREATE TABLE orders AS SELECT CASE WHEN i % 2 = 0 THEN 'Kraków' ELSE 'Gdańsk' END AS city, i AS amount FROM range(1000) t(i)")?
+            let query = "SELECT city, sum(amount) AS total FROM orders WHERE amount >= ? GROUP BY city ORDER BY total DESC"
+            for row in sql.query_as<Sales>(query, [sql.int(500)])? {
+                std.sys.Stdio.write_out("${row.city}: ${row.total}\n")?
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("app: query failed")
+            1
+        }
+    }
+}
+```
+
+Always provide `czernina.Sys` (the native bindings) together with a database layer:
+
+- `czernina.Memory`: a fresh in-memory database.
+- `czernina.Open(path)`: a database file, created if missing.
+
+Both close the database when the `provide` block ends.
+
+## Error messages
+
+`sql.Error` carries no text. DuckDB's message is in `czernina.Duckdb.last_error()`, inside the
+`provide` block:
+
+```blood
+let found: Result<i64, sql.Error> = try sql.scalar<i64>("SELECT * FROM nope", [])
+if found.is_err() {
+    std.sys.Stdio.eprintln(czernina.Duckdb.last_error())
+}
+```
+
+A database that cannot be opened fails with `sql.Error.Connection` and no message.
+
+## Types
+
+| DuckDB | `sql.Val` |
+|---|---|
+| `BOOLEAN` | `Bool` |
+| Integers, including `HUGEINT` and `UBIGINT` | `Int`. A value outside `i64` fails with `Decode` |
+| `FLOAT`, `DOUBLE` | `Real` |
+| `VARCHAR`, `ENUM` | `Text` |
+| `BLOB` | `Bytes` |
+| Date, time, timestamp, `INTERVAL`, `DECIMAL`, `UUID` | `Text`, as DuckDB prints it |
+| `LIST`, `STRUCT`, `MAP`, `ARRAY`, `UNION` and others | Fails with `Decode`. `CAST` to `VARCHAR` |
+
+`sum` over integers returns a `HUGEINT`, which arrives as `Int` when it fits.
+
+## Limits
+
+- **No nested transactions.** DuckDB has no savepoints, so nesting fails with `sql.Error.Usage`.
+  `sql.InTx` still works for running `needs { sql.Db }` functions inside one transaction.
+- **One connection per database.** While a transaction is open, statements outside it fail with
+  `sql.Error.Busy`.
+- **One statement per query.** Use `sql.exec_script` for several.
+- **Results are copied in full** into `sql.Rows`. There is no streaming, bulk append or Arrow yet.
+- **`sql.Error.Syntax { at }` is always `0`.** It also covers unknown tables and columns.
+
+## Security
+
+Blood's capabilities do not sandbox DuckDB. SQL can read and write files and reach the network
+(`COPY`, `read_csv`, extensions), even on `czernina.Memory`. Never run untrusted SQL. Bind values
+as parameters instead of building them into the query.
+
+## Develop
+
+```sh
+blood test && blood check && blood lint
+```

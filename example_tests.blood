@@ -1,0 +1,19 @@
+/// The README's example, kept here so it cannot drift from the code.
+namespace czernina
+
+@derive(sql.Row)
+priv struct Sales {
+    city: str,
+    total: i64,
+}
+
+test "example: total the larger orders per city" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE orders AS SELECT CASE WHEN i % 2 = 0 THEN 'Kraków' ELSE 'Gdańsk' END AS city, i AS amount FROM range(1000) t(i)")?
+        let query = "SELECT city, sum(amount) AS total FROM orders WHERE amount >= ? GROUP BY city ORDER BY total DESC"
+        let rows = sql.query_as<Sales>(query, [sql.int(500)])?
+        assert rows.len() == 2
+        assert rows[0].city == "Gdańsk" && rows[0].total == 187500
+        assert rows[1].city == "Kraków" && rows[1].total == 187250
+    }
+}
