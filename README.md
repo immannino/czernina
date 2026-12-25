@@ -4,8 +4,9 @@
 `@derive(sql.Row)`, `sql"..."` queries, transactions and migrations work against DuckDB.
 Named after the Polish duck blood soup.
 
-Early software for a pre-alpha language. Tested with **Blood 0.0.22** and **DuckDB 2.0.1** on
+Early software for a pre-alpha language. Tested with **Blood 0.0.23** and **DuckDB 2.0.1** on
 Apple Silicon (macOS 15) and in CI on Linux x86_64 and arm64. DuckDB 1.x does not compile.
+On Blood 0.0.22, use `v0.1.0`.
 
 ## Install
 
@@ -23,7 +24,7 @@ Apple Silicon (macOS 15) and in CI on Linux x86_64 and arm64. DuckDB 1.x does no
 
    ```sh
    blood pkg add sql --caps Clock
-   blood pkg add github:immannino/czernina@v0.1.0 --caps Clock --allow-ffi
+   blood pkg add github:immannino/czernina@v0.2.0 --caps Clock --allow-ffi
    ```
 
 `--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
