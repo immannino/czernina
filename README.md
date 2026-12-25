@@ -23,7 +23,7 @@ Apple Silicon (macOS 15) and in CI on Linux x86_64 and arm64. DuckDB 1.x does no
 
    ```sh
    blood pkg add sql --caps Clock
-   blood pkg add github:immannino/czernina@v0.2.0 --caps Clock --allow-ffi
+   blood pkg add github:immannino/czernina@v0.3.0 --caps Clock --allow-ffi
    ```
 
 `--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
