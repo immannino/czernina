@@ -9,7 +9,7 @@ pub shareable extern service Sys {
     priv fn czk_last_error_copy(db: u64, mut out: [u8]) -> std.ffi.CSize = "czk_last_error_copy";
     priv fn czk_note(db: u64, message: [u8]) = "czk_note";
 
-    priv fn czk_prepare(db: u64, sql: [u8]) -> u64 = "czk_prepare";
+    priv fn czk_prepare(db: u64, tx: u64, sql: [u8]) -> u64 = "czk_prepare";
     priv fn czk_param_count(call: u64) -> u64 = "czk_param_count";
     priv fn czk_bind_null(call: u64, i: u64) = "czk_bind_null";
     priv fn czk_bind_bool(call: u64, i: u64, v: i64) = "czk_bind_bool";

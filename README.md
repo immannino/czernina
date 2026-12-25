@@ -118,6 +118,13 @@ A database that cannot be opened fails with `sql.Error.Connection` and no messag
 
 ## Limits
 
+- **Transactions go through `sql`.** `BEGIN`, `COMMIT` and `ROLLBACK` as statements fail with
+  `sql.Error.Usage`. A script may use them, but one that leaves a transaction open is rolled back
+  and fails with `sql.Error.Transaction`.
+- **A failed statement ends the transaction.** `commit` then rolls back and fails with
+  `sql.Error.Transaction`, so a successful commit means the data was written.
+- **One thread per database.** Blood does not let a Czernina database cross threads. Opening the
+  same file again in one process shares one DuckDB instance.
 - **No nested transactions.** DuckDB has no savepoints, so nesting fails with `sql.Error.Usage`.
   `sql.InTx` still works for running `needs { sql.Db }` functions inside one transaction.
 - **One connection per database.** While a transaction is open, statements outside it fail with

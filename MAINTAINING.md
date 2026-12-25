@@ -82,6 +82,7 @@ workflows off after 60 days without repository activity; turn it back on from th
 - Ask for the fewest capabilities. A new one in `package.blood` is a breaking change for consumers.
 - All pointer handling stays in `c/czernina.c`. Every handle is freed on every path.
 - Every behavior change has a test that runs against real DuckDB.
+- `safety_tests.blood` holds the ways data was once lost or wrongly kept. Never loosen those tests.
 - Keep in step: the `CZK_*` and `CELL_*` enums in the shim and their `match` arms in `run.blood`.
 
 ## Not done yet
