@@ -96,8 +96,14 @@ static int constraint_kind(const char *message) {
     return CZK_CONSTRAINT;
 }
 
+/* Two connections wrote the same thing. The loser can run again, so it is `Busy`. */
+static int is_write_conflict(const char *message) {
+    return has(message, "Conflict on") || has(message, "write-write conflict");
+}
+
 /* Statement extraction and preparation report only a message, prefixed by its class. */
 static int kind_from_message(const char *message) {
+    if (is_write_conflict(message)) return CZK_BUSY;
     if (has(message, "Parser Error") || has(message, "Binder Error") || has(message, "Catalog Error") ||
         has(message, "syntax error"))
         return CZK_SYNTAX;
@@ -110,6 +116,7 @@ static int kind_from_message(const char *message) {
 }
 
 static int kind_from_type(duckdb_error_type type, const char *message) {
+    if (is_write_conflict(message)) return CZK_BUSY;
     switch (type) {
     case DUCKDB_ERROR_CONSTRAINT: return constraint_kind(message);
     case DUCKDB_ERROR_PARSER:

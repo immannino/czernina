@@ -4,7 +4,7 @@ Package {
     version: "0.3.0"
     src: "."
     caps: [.Clock]
-    test_caps: [.Env, .Fs]
+    test_caps: [.Env, .Fs, .Scheduler]
     deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
     ffi: Ffi {
         symbols: ["czk_*"]

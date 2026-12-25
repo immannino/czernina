@@ -134,3 +134,36 @@ test "opening one file twice in a process shares it instead of forking it" {
         assert (found.ok() ?? -1) == 6
     }
 }
+
+priv fn conflicting_update(path: str) -> Option<sql.Error> needs { Sys } {
+    let done: Result<(), sql.Error> = try {
+        provide { Open(path) } {
+            let _ = sql.exec("UPDATE p SET x = 3", [])?
+        }
+    }
+    failure(move done)
+}
+
+priv fn update_under_transaction(path: str) -> Option<sql.Error> needs { Sys } fails { sql.Error } {
+    provide { Open(path) } {
+        create()?
+        let _ = sql.exec("INSERT INTO p VALUES (1)", [])?
+        let id = sql.Db.begin(.Deferred)?
+        let _ = sql.Db.run(.In(id), .Exec, "UPDATE p SET x = 2", [], 0)?
+        let other = conflicting_update(path)
+        sql.Db.commit(id)?
+        other
+    }
+}
+
+test "a write conflict between two layers is Busy, so it can be retried" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("czernina")?
+        let path = std.path.join(dir.path(), "conflict.duckdb")
+        let found: Result<Option<sql.Error>, sql.Error> = try {
+            provide { Sys } { update_under_transaction(path)? }
+        }
+        std.r#test.TempDir.close(move dir)?
+        assert (found.ok() ?? .None) == .Some(sql.Error.Busy)
+    }
+}
