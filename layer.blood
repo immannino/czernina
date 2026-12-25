@@ -6,11 +6,95 @@ pub service Duckdb {
     /// DuckDB's message for the most recent failure on this database, or `""` if nothing has
     /// failed. `sql.Error` carries no text, so read it here after catching one.
     fn last_error() -> str
+
+    /// Bulk append `values`, `columns.len()` to a row, with DuckDB's appender. Either every row
+    /// is written or none is. Prefer `czernina.append`, which encodes rows for you.
+    fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error }
+}
+
+/// Settings applied when `OpenWith` opens a database.
+pub struct Options {
+    /// Open an existing file without write access. Several processes can then share it.
+    pub read_only: bool = false,
+    /// DuckDB's `memory_limit`, such as `"2GB"`. Empty keeps the default.
+    pub memory_limit: str = "",
+    /// Worker threads. `0` keeps the default.
+    pub threads: u64 = 0,
+    /// `false` stops SQL from reading or writing other files and from reaching the network.
+    pub external_access: bool = true,
+}
+
+priv fn conn_open_with(path: str, options: Options) -> Conn needs { Sys } fails { sql.Error } {
+    let wanted = settings(options)?
+    conn_open(path, wanted.view_of())?
+}
+
+priv fn setting(mut out: std.bytes.Bytes, name: str, value: str) {
+    out.push_str(name)
+    out.push_byte(0)
+    out.push_str(value)
+    out.push_byte(0)
+}
+
+priv fn has_nul(text: [u8]) -> bool {
+    for i in 0..text.len() {
+        if text[i] == 0 { return true }
+    }
+    false
+}
+
+priv fn settings(options: Options) -> std.bytes.Bytes fails { sql.Error } {
+    let out = std.bytes.Bytes.with_capacity(64)
+    if options.read_only { setting(mut out, "access_mode", "READ_ONLY") }
+    if options.memory_limit != "" {
+        // A NUL would end the value early and turn the rest into another setting.
+        if has_nul(options.memory_limit) { fail sql.Error.Usage }
+        setting(mut out, "memory_limit", options.memory_limit)
+    }
+    if options.threads != 0 { setting(mut out, "threads", "${options.threads}") }
+    if !options.external_access { setting(mut out, "enable_external_access", "false") }
+    out
+}
+
+/// Encode `rows` and bulk append them to `columns` of `table`. Columns left out get their default.
+/// Returns the number of rows written; on any failure none are.
+@inline
+pub fn append<R>(
+    table: str,
+    columns: [str],
+    rows: [R],
+    encode: |R, mut Vec<sql.Val>| -> () from { encode } fails E,
+) -> u64 needs { Duckdb } fails { sql.Error, E } {
+    let values: Vec<sql.Val> = []
+    for i in 0..rows.len() {
+        let before = values.len()
+        encode(rows[i], mut values)?
+        if values.len() - before != columns.len() { fail sql.Error.Usage }
+    }
+    Duckdb.append(.Auto, table, columns, values.view_of())?
+}
+
+/// Like `append`, inside the open transaction `tx_id` (`tx.id()` in `sql.tx`).
+@inline
+pub fn append_in<R>(
+    tx_id: u64,
+    table: str,
+    columns: [str],
+    rows: [R],
+    encode: |R, mut Vec<sql.Val>| -> () from { encode } fails E,
+) -> u64 needs { Duckdb } fails { sql.Error, E } {
+    let values: Vec<sql.Val> = []
+    for i in 0..rows.len() {
+        let before = values.len()
+        encode(rows[i], mut values)?
+        if values.len() - before != columns.len() { fail sql.Error.Usage }
+    }
+    Duckdb.append(.In(tx_id), table, columns, values.view_of())?
 }
 
 /// A fresh in-memory database, closed when the `provide` scope exits.
 pub layer Memory: sql.Db, Duckdb needs { Sys } fails { sql.Error } {
-    let conn: Conn = conn_open("")?
+    let conn: Conn = conn_open("", "")?
     defer conn_close(move conn)
 
     fn dialect() -> sql.Dialect { .Duckdb }
@@ -21,13 +105,14 @@ pub layer Memory: sql.Db, Duckdb needs { Sys } fails { sql.Error } {
     fn rollback(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, false)? }
     fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
     fn last_error() -> str { conn_last_error(conn) }
+    fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, table, columns, values)? }
 }
 
 /// A database file, created if missing, closed when the `provide` scope exits.
 ///
 /// DuckDB does its own file access, so Blood's `.Fs` capability does not restrict it.
 pub layer Open(path: str): sql.Db, Duckdb needs { Sys } fails { sql.Error } {
-    let conn: Conn = conn_open(path)?
+    let conn: Conn = conn_open(path, "")?
     defer conn_close(move conn)
 
     fn dialect() -> sql.Dialect { .Duckdb }
@@ -38,4 +123,21 @@ pub layer Open(path: str): sql.Db, Duckdb needs { Sys } fails { sql.Error } {
     fn rollback(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, false)? }
     fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
     fn last_error() -> str { conn_last_error(conn) }
+    fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, table, columns, values)? }
+}
+
+/// Like `Open`, with `Options`. `path` `""` is an in-memory database.
+pub layer OpenWith(path: str, options: Options): sql.Db, Duckdb needs { Sys } fails { sql.Error } {
+    let conn: Conn = conn_open_with(path, options)?
+    defer conn_close(move conn)
+
+    fn dialect() -> sql.Dialect { .Duckdb }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { conn_run(conn, tx, kind, s, params)? }
+    fn exec_script(s: str) fails { sql.Error } { conn_script(conn, s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { conn_begin(conn, mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, true)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, false)? }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
+    fn last_error() -> str { conn_last_error(conn) }
+    fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, table, columns, values)? }
 }

@@ -134,6 +134,66 @@ priv fn conn_run(conn: Conn, tx: sql.TxScope, kind: sql.BatchKind, query: str, p
     }
 }
 
+priv fn append_value(db: u64, call: u64, value: sql.Val) needs { Sys } fails { sql.Error } {
+    match value {
+        .Null => Sys.czk_append_null(call),
+        .Bool(b) => Sys.czk_append_bool(call, if b { 1 } else { 0 }),
+        .Int(n) => Sys.czk_append_int(call, n),
+        .Real(f) => Sys.czk_append_real(call, f),
+        .Text(s) => Sys.czk_append_text(call, s),
+        .Bytes(b) => Sys.czk_append_blob(call, b.view_of()),
+        .Ext { .. } => {
+            Sys.czk_note(db, "extension values are not supported")
+            fail sql.Error.Usage
+        }
+    }
+}
+
+/// Append `values`, row after row, inside the transaction `tx_id`.
+priv fn append_rows(conn: Conn, tx_id: u64, table: str, columns: [str], values: [sql.Val]) -> u64 needs { Sys } fails { sql.Error } {
+    let call = Call { raw: Sys.czk_appender(conn.raw, tx_id, table) }
+    defer call_free(move call)
+    check(call.raw)?
+    for c in 0..columns.len() { Sys.czk_append_column(call.raw, columns[c]) }
+    check(call.raw)?
+    let width = columns.len()
+    for i in 0..values.len() {
+        append_value(conn.raw, call.raw, values[i])?
+        if (i + 1) % width == 0 {
+            Sys.czk_append_end_row(call.raw)
+            check(call.raw)?
+        }
+    }
+    let rows = Sys.czk_append_finish(call.raw)
+    check(call.raw)?
+    rows.to_u64()
+}
+
+/// All or nothing: under `.Auto` the rows get a transaction of their own.
+priv fn conn_append(conn: Conn, tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 needs { Sys } fails { sql.Error } {
+    if columns.len() == 0 || values.len() % columns.len() != 0 {
+        Sys.czk_note(conn.raw, "append needs at least one column and whole rows")
+        fail sql.Error.Usage
+    }
+    match tx {
+        .In(_) => append_rows(conn, scope_id(tx)?, table, columns, values)?,
+        .Auto => {
+            let id = conn_begin(conn, .Deferred)?
+            let done: Result<u64, sql.Error> = try { append_rows(conn, id, table, columns, values)? }
+            match done {
+                .Ok(rows) => {
+                    conn_finish(conn, id, true)?
+                    rows
+                }
+                .Err(e) => {
+                    let _ = (try conn_finish(conn, id, false)).ok()
+                    fail e
+                }
+            }
+        }
+    }
+}
+
 priv fn conn_script(conn: Conn, script: str) needs { Sys } fails { sql.Error } {
     let call = Call { raw: Sys.czk_script(conn.raw, script) }
     defer call_free(move call)

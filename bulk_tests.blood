@@ -1,0 +1,117 @@
+/// `czernina.append` and `czernina.OpenWith`.
+namespace czernina
+
+priv struct Dish {
+    priv id: i64,
+    priv name: str,
+}
+
+priv fn dishes(n: i64) -> Vec<Dish> {
+    let out: Vec<Dish> = []
+    for i in 0..n { out.push(Dish { id: i, name: "dish $i" }) }
+    out
+}
+
+priv fn create_dishes() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE dishes(id BIGINT PRIMARY KEY, name VARCHAR NOT NULL, hot BOOLEAN DEFAULT true)")?
+}
+
+priv fn add(rows: [Dish]) -> u64 needs { Duckdb } fails { sql.Error } {
+    append("dishes", ["id", "name"], rows, |dish: Dish, mut out: Vec<sql.Val>| {
+        out.push(sql.int(dish.id))
+        out.push(sql.text(dish.name))
+    })?
+}
+
+priv fn dish_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar<i64>("SELECT count(*) FROM dishes", [])?
+}
+
+test "append writes many rows and fills the columns it was not given" {
+    provide { Sys, Memory } {
+        create_dishes()?
+        assert add(dishes(250_000).view_of())? == 250_000
+        assert dish_count()? == 250_000
+        assert sql.scalar<bool>("SELECT bool_and(hot) FROM dishes", [])?
+        assert sql.scalar<str>("SELECT name FROM dishes WHERE id = 249999", [])? == "dish 249999"
+    }
+}
+
+test "append converts values to the column types" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(a DECIMAL(10,2), b TIMESTAMP, c BLOB, d DOUBLE, e VARCHAR)")?
+        let blob: Vec<u8> = [0, 255]
+        let values: Vec<sql.Val> = [sql.text("12.30"), sql.text("2026-01-02 03:04:05"), sql.Val.Bytes(blob), sql.int(7), sql.null()]
+        assert Duckdb.append(.Auto, "t", ["a", "b", "c", "d", "e"], values.view_of())? == 1
+        assert sql.scalar<str>("SELECT concat_ws('|', a, b, hex(c), d, coalesce(e, 'null')) FROM t", [])? == "12.30|2026-01-02 03:04:05|00FF|7.0|null"
+    }
+}
+
+test "a failed append writes nothing, even past a flush, and leaves the database usable" {
+    provide { Sys, Memory } {
+        create_dishes()?
+        let rows = dishes(250_000)
+        rows.push(Dish { id: 0, name: "duplicate" })
+        assert failure(try add(rows.view_of())) == .Some(sql.Error.UniqueViolation)
+        assert dish_count()? == 0
+        assert add(dishes(1).view_of())? == 1
+    }
+}
+
+test "append reports a missing table, a missing column and ragged rows" {
+    provide { Sys, Memory } {
+        create_dishes()?
+        assert failure(try add(dishes(0).view_of())) == .None
+        let one: Vec<sql.Val> = [sql.int(1)]
+        assert failure(try Duckdb.append(.Auto, "geese", ["id"], one.view_of())).is_some()
+        assert Duckdb.last_error().contains("geese")
+        assert failure(try Duckdb.append(.Auto, "dishes", ["nope"], one.view_of())).is_some()
+        assert failure(try Duckdb.append(.Auto, "dishes", ["id", "name"], one.view_of())) == .Some(sql.Error.Usage)
+        assert dish_count()? == 0
+    }
+}
+
+test "append_in follows its transaction, and append waits for it" {
+    provide { Sys, Memory } {
+        create_dishes()?
+        let rows = dishes(3)
+        let tid = sql.Db.begin(.Deferred)?
+        assert append_in(tid, "dishes", ["id", "name"], rows.view_of(), |dish: Dish, mut out: Vec<sql.Val>| {
+            out.push(sql.int(dish.id))
+            out.push(sql.text(dish.name))
+        })? == 3
+        assert failure(try add(rows.view_of())) == .Some(sql.Error.Busy)
+        sql.Db.rollback(tid)?
+        assert dish_count()? == 0
+    }
+}
+
+test "OpenWith can shut off external access, and SQL cannot turn it back on" {
+    provide { Sys, OpenWith("", Options { external_access: false, threads: 1, memory_limit: "200MB" }) } {
+        assert failure(try sql.scalar<i64>("SELECT count(*) FROM read_csv('/etc/hosts')", [])).is_some()
+        assert failure(try sql.exec_script("SET enable_external_access = true")).is_some()
+        assert sql.scalar<i64>("SELECT current_setting('threads')", [])? == 1
+    }
+}
+
+priv fn seed_then_read_only(path: str) -> i64 needs { Sys } fails { sql.Error } {
+    provide { Open(path) } {
+        create_dishes()?
+    }
+    provide { OpenWith(path, Options { read_only: true }) } {
+        if failure(try sql.exec("INSERT INTO dishes(id, name) VALUES (1, 'x')", [])).is_none() { fail sql.Error.Internal }
+        dish_count()?
+    }
+}
+
+test "OpenWith read_only reads a file and refuses writes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("czernina")?
+        let path = std.path.join(dir.path(), "ro.duckdb")
+        let found: Result<i64, sql.Error> = try {
+            provide { Sys } { seed_then_read_only(path)? }
+        }
+        std.r#test.TempDir.close(move dir)?
+        assert (found.ok() ?? 1) == 0
+    }
+}
