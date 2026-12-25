@@ -28,6 +28,7 @@ typedef struct {
     uint64_t tx;          /* id of the open transaction, 0 when none */
     uint64_t next_tx;
     char *last_error;
+    int poisoned;         /* the open transaction must not commit */
 } czk_db;
 
 typedef struct {
@@ -44,6 +45,8 @@ typedef struct {
     uint64_t tx_id;  /* set by czk_begin */
     duckdb_appender appender; /* set by czk_appender */
     idx_t appended;           /* rows ended on `appender` */
+    uint64_t append_tx;       /* transaction `appender` writes into */
+    int finished;             /* `appender` closed without error */
     /* current cell */
     int64_t cell_int;
     double cell_real;
@@ -152,6 +155,20 @@ static int apply_settings(duckdb_config config, const uint8_t *settings, size_t 
     return 1;
 }
 
+/* Two instances of one database file in a process would write over each other, so files are
+ * opened through DuckDB's instance cache and share one instance. */
+static duckdb_instance_cache instances;
+static pthread_once_t instances_once = PTHREAD_ONCE_INIT;
+
+static void create_instances(void) { instances = duckdb_create_instance_cache(); }
+
+/* Every in-memory database stays separate. */
+static int open_database(const char *path, duckdb_database *out, duckdb_config config) {
+    if (!*path || strncmp(path, ":memory:", 8) == 0) return duckdb_open_ext(path, out, config, NULL) == DuckDBSuccess;
+    pthread_once(&instances_once, create_instances);
+    return instances && duckdb_get_or_create_from_cache(instances, path, out, config, NULL) == DuckDBSuccess;
+}
+
 uint64_t czk_open(const uint8_t *path, size_t len, const uint8_t *settings, size_t settings_len) {
     duckdb_config config = NULL;
     if (len && memchr(path, 0, len)) return 0;
@@ -159,7 +176,7 @@ uint64_t czk_open(const uint8_t *path, size_t len, const uint8_t *settings, size
     char *p = copy_str(path, len);
     if (!db || !p) goto fail_alloc;
     if (duckdb_create_config(&config) != DuckDBSuccess || !apply_settings(config, settings, settings_len)) goto fail_alloc;
-    if (duckdb_open_ext(p, &db->db, config, NULL) != DuckDBSuccess) goto fail_alloc;
+    if (!open_database(p, &db->db, config)) goto fail_alloc;
     if (duckdb_connect(db->db, &db->con) != DuckDBSuccess) {
         duckdb_close(&db->db);
         goto fail_alloc;
@@ -212,28 +229,68 @@ void czk_note(uint64_t h, const uint8_t *message, size_t len) {
 
 /* ---- statements --------------------------------------------------------- */
 
+/* `tx` 0 is autocommit. Called with `db->lock` held; returns an error kind. */
+static int check_scope(const czk_db *db, uint64_t tx, const char **message) {
+    if (tx == 0 && db->tx != 0) {
+        *message = "a transaction is open on this database";
+        return CZK_BUSY;
+    }
+    if (tx != 0 && tx != db->tx) {
+        *message = "that transaction is no longer open";
+        return CZK_TRANSACTION;
+    }
+    return CZK_OK;
+}
+
+/* Whether the connection is inside a transaction that nothing here opened. Rolls it back.
+ * Called with `db->lock` held while `db->tx` is 0. */
+static int roll_back_stray(czk_db *db) {
+    duckdb_result r;
+    int stray = duckdb_query(db->con, "BEGIN TRANSACTION", &r) != DuckDBSuccess;
+    duckdb_destroy_result(&r);
+    duckdb_query(db->con, "ROLLBACK", &r);
+    duckdb_destroy_result(&r);
+    return stray;
+}
+
 /* Prepare exactly one statement. `duckdb_prepare` alone would run every statement but the
  * last as a side effect, so count them first. */
-uint64_t czk_prepare(uint64_t h, const uint8_t *sql, size_t len) {
+uint64_t czk_prepare(uint64_t h, uint64_t tx, const uint8_t *sql, size_t len) {
     czk_call *c = new_call(DB(h));
     char *text = copy_str(sql, len);
     if (!text) { fail(c, CZK_INTERNAL, "out of memory"); return (uint64_t)(uintptr_t)c; }
     if (len && memchr(sql, 0, len)) {
         fail(c, CZK_USAGE, "SQL contains a NUL byte");
-    } else {
-        duckdb_extracted_statements extracted = NULL;
+        free(text);
+        return (uint64_t)(uintptr_t)c;
+    }
+    int kind = CZK_OK;
+    const char *message = NULL;
+    duckdb_extracted_statements extracted = NULL;
+    /* A statement that fails to prepare aborts whatever transaction is open, so one from
+     * outside that transaction must not reach the connection at all. */
+    pthread_mutex_lock(&c->db->lock);
+    kind = check_scope(c->db, tx, &message);
+    if (kind == CZK_OK) {
         idx_t n = duckdb_extract_statements(c->db->con, text, &extracted);
         if (n == 0) {
-            const char *m = duckdb_extract_statements_error(extracted);
-            fail(c, m ? kind_from_message(m) : CZK_USAGE, m ? m : "no SQL statement");
+            message = duckdb_extract_statements_error(extracted);
+            kind = message ? kind_from_message(message) : CZK_USAGE;
+            if (!message) message = "no SQL statement";
         } else if (n != 1) {
-            fail(c, CZK_USAGE, "expected one SQL statement; use exec_script for several");
+            kind = CZK_USAGE;
+            message = "expected one SQL statement; use exec_script for several";
         } else if (duckdb_prepare_extracted_statement(c->db->con, extracted, 0, &c->stmt) != DuckDBSuccess) {
-            const char *m = duckdb_prepare_error(c->stmt);
-            fail(c, kind_from_message(m), m);
+            message = duckdb_prepare_error(c->stmt);
+            kind = kind_from_message(message);
+        } else if (duckdb_prepared_statement_type(c->stmt) == DUCKDB_STATEMENT_TYPE_TRANSACTION) {
+            kind = CZK_USAGE;
+            message = "BEGIN, COMMIT and ROLLBACK are not statements here; use sql.tx";
         }
-        duckdb_destroy_extracted(&extracted);
     }
+    pthread_mutex_unlock(&c->db->lock);
+    if (kind != CZK_OK) fail(c, kind, message);
+    duckdb_destroy_extracted(&extracted);
     free(text);
     return (uint64_t)(uintptr_t)c;
 }
@@ -262,19 +319,6 @@ void czk_bind_blob(uint64_t h, uint64_t i, const uint8_t *p, size_t len) {
 }
 
 /* ---- execution ---------------------------------------------------------- */
-
-/* `tx` 0 is autocommit. Called with `db->lock` held; returns an error kind. */
-static int check_scope(const czk_db *db, uint64_t tx, const char **message) {
-    if (tx == 0 && db->tx != 0) {
-        *message = "a transaction is open on this database";
-        return CZK_BUSY;
-    }
-    if (tx != 0 && tx != db->tx) {
-        *message = "that transaction is no longer open";
-        return CZK_TRANSACTION;
-    }
-    return CZK_OK;
-}
 
 static void take_result(czk_call *c, duckdb_state state) {
     c->has_result = 1;
@@ -309,12 +353,19 @@ uint64_t czk_script(uint64_t h, const uint8_t *sql, size_t len) {
     } else {
         const char *message = NULL;
         duckdb_state state = DuckDBError;
+        int stray = 0;
         pthread_mutex_lock(&c->db->lock);
         int scope = check_scope(c->db, 0, &message);
-        if (scope == CZK_OK) state = duckdb_query(c->db->con, text, &c->result);
+        if (scope == CZK_OK) {
+            state = duckdb_query(c->db->con, text, &c->result);
+            stray = roll_back_stray(c->db);
+        }
         pthread_mutex_unlock(&c->db->lock);
         if (scope != CZK_OK) fail(c, scope, message);
-        else take_result(c, state);
+        else {
+            take_result(c, state);
+            if (stray) fail(c, CZK_TRANSACTION, "the script left a transaction open; it was rolled back");
+        }
     }
     free(text);
     return (uint64_t)(uintptr_t)c;
@@ -352,7 +403,13 @@ uint64_t czk_finish(uint64_t h, uint64_t tx, int64_t commit) {
     duckdb_state state = DuckDBError;
     char *error = NULL;
     duckdb_error_type type = DUCKDB_ERROR_TRANSACTION;
-    if (scope == CZK_OK) {
+    int aborted = 0;
+    if (scope == CZK_OK && commit) {
+        /* DuckDB reports success for COMMIT on an aborted transaction and keeps nothing. */
+        aborted = db->poisoned || control(c, "SELECT 1") != DuckDBSuccess;
+        if (aborted) control(c, "ROLLBACK");
+    }
+    if (scope == CZK_OK && !aborted) {
         state = control(c, commit ? "COMMIT" : "ROLLBACK");
         if (state != DuckDBSuccess) {
             const char *m = duckdb_result_error(&c->result);
@@ -360,10 +417,14 @@ uint64_t czk_finish(uint64_t h, uint64_t tx, int64_t commit) {
             type = duckdb_result_error_type(&c->result);
             control(c, "ROLLBACK"); /* never leave the connection inside a dead transaction */
         }
+    }
+    if (scope == CZK_OK) {
         db->tx = 0;
+        db->poisoned = 0;
     }
     pthread_mutex_unlock(&db->lock);
     if (scope != CZK_OK) fail(c, scope, message ? message : "no open transaction");
+    else if (aborted) fail(c, CZK_TRANSACTION, "a statement failed in this transaction, so it was rolled back");
     else if (state != DuckDBSuccess) fail(c, kind_from_type(type, error), error);
     free(error);
     return (uint64_t)(uintptr_t)c;
@@ -394,7 +455,10 @@ uint64_t czk_appender(uint64_t h, uint64_t tx, const uint8_t *table, size_t len)
         int scope = tx == 0 ? CZK_TRANSACTION : check_scope(c->db, tx, &message);
         pthread_mutex_unlock(&c->db->lock);
         if (scope != CZK_OK) fail(c, scope, message ? message : "no open transaction");
-        else if (duckdb_appender_create(c->db->con, NULL, name, &c->appender) != DuckDBSuccess) fail_appender(c);
+        else {
+            c->append_tx = tx;
+            if (duckdb_appender_create(c->db->con, NULL, name, &c->appender) != DuckDBSuccess) fail_appender(c);
+        }
     }
     free(name);
     return (uint64_t)(uintptr_t)c;
@@ -434,6 +498,7 @@ void czk_append_end_row(uint64_t h) {
 /* Write everything still buffered. Returns the number of rows appended. */
 int64_t czk_append_finish(uint64_t h) {
     APPEND(duckdb_appender_close(c->appender));
+    CALL(h)->finished = CALL(h)->err_kind == CZK_OK;
     return CALL(h)->err_kind == CZK_OK ? (int64_t)CALL(h)->appended : 0;
 }
 
@@ -620,6 +685,12 @@ void czk_free(uint64_t h) {
     if (c->chunk) duckdb_destroy_data_chunk(&c->chunk);
     if (c->has_result) duckdb_destroy_result(&c->result);
     if (c->stmt) duckdb_destroy_prepare(&c->stmt);
+    if (c->append_tx && !c->finished) {
+        /* Rows may already have been flushed into the transaction, so it cannot commit. */
+        pthread_mutex_lock(&c->db->lock);
+        if (c->db->tx == c->append_tx) c->db->poisoned = 1;
+        pthread_mutex_unlock(&c->db->lock);
+    }
     if (c->appender) {
         duckdb_appender_clear(c->appender); /* destroying would otherwise write buffered rows */
         duckdb_appender_destroy(&c->appender);

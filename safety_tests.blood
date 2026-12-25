@@ -1,0 +1,136 @@
+/// Ways a transaction could lose or keep the wrong data.
+namespace czernina
+
+priv fn rows() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar<i64>("SELECT count(*) FROM p", [])?
+}
+
+priv fn create() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE p(x BIGINT PRIMARY KEY)")?
+}
+
+priv fn put(id: u64, x: i64) -> Option<sql.Error> needs { sql.Db } {
+    failure(try sql.Db.run(.In(id), .Exec, "INSERT INTO p VALUES (?)", [sql.int(x)], 0))
+}
+
+test "transaction statements are refused" {
+    provide { Sys, Memory } {
+        create()?
+        for statement in ["BEGIN", "START TRANSACTION", "COMMIT", "END", "ROLLBACK", "ABORT", "  commit;"] {
+            assert failure(try sql.exec(statement, [])) == .Some(sql.Error.Usage)
+        }
+        let id = sql.Db.begin(.Deferred)?
+        assert put(id, 1) == .None
+        assert failure(try sql.Db.run(.In(id), .Exec, "COMMIT", [], 0)) == .Some(sql.Error.Usage)
+        sql.Db.rollback(id)?
+        assert rows()? == 0
+    }
+}
+
+test "commit reports a transaction that a failed statement aborted" {
+    provide { Sys, Memory } {
+        create()?
+        let id = sql.Db.begin(.Deferred)?
+        assert put(id, 1) == .None
+        assert put(id, 1) == .Some(sql.Error.UniqueViolation)
+        assert failure(try sql.Db.commit(id)) == .Some(sql.Error.Transaction)
+        assert rows()? == 0
+        let next = sql.Db.begin(.Deferred)?
+        assert put(next, 2) == .None
+        sql.Db.commit(next)?
+        assert rows()? == 1
+    }
+}
+
+test "statements from outside cannot abort an open transaction" {
+    provide { Sys, Memory } {
+        create()?
+        let id = sql.Db.begin(.Deferred)?
+        assert put(id, 1) == .None
+        for statement in ["SELECT * FROM nope", "SELEC 1", "SELECT CAST('x' AS BIGINT)", "INSERT INTO p VALUES (1)"] {
+            assert failure(try sql.exec(statement, [])) == .Some(sql.Error.Busy)
+        }
+        assert failure(try sql.exec_script("SELECT * FROM nope")) == .Some(sql.Error.Busy)
+        sql.Db.commit(id)?
+        assert rows()? == 1
+    }
+}
+
+test "a script cannot leave a transaction open" {
+    provide { Sys, Memory } {
+        create()?
+        assert failure(try sql.exec_script("BEGIN; INSERT INTO p VALUES (1)")) == .Some(sql.Error.Transaction)
+        assert failure(try sql.exec_script("BEGIN; INSERT INTO p VALUES (2); SELECT * FROM nope; COMMIT")).is_some()
+        assert rows()? == 0
+        sql.exec_script("BEGIN; INSERT INTO p VALUES (3); COMMIT")?
+        let id = sql.Db.begin(.Deferred)?
+        sql.Db.commit(id)?
+        assert rows()? == 1
+    }
+}
+
+priv fn numbers(n: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..n { out.push(i) }
+    out
+}
+
+priv fn append_numbers(id: u64, values: [i64]) -> u64 needs { Duckdb } fails { sql.Error } {
+    append_in(id, "p", ["x"], values, |x: i64, mut out: Vec<sql.Val>| {
+        out.push(sql.int(x))
+    })?
+}
+
+test "a failed append_in cannot be committed, even after rows were flushed" {
+    provide { Sys, Memory } {
+        create()?
+        for bad in [10i64, 250_000i64] {
+            let values = numbers(bad)
+            values.push(0)
+            let id = sql.Db.begin(.Deferred)?
+            assert failure(try append_numbers(id, values.view_of())).is_some()
+            assert failure(try sql.Db.commit(id)) == .Some(sql.Error.Transaction)
+            assert rows()? == 0
+        }
+        let texts: Vec<sql.Val> = []
+        for i in 0i64..250_000i64 { texts.push(sql.int(i)) }
+        texts.push(sql.text("not a number"))
+        let id = sql.Db.begin(.Deferred)?
+        assert failure(try Duckdb.append(.In(id), "p", ["x"], texts.view_of())).is_some()
+        assert failure(try sql.Db.commit(id)) == .Some(sql.Error.Transaction)
+        assert rows()? == 0
+    }
+}
+
+priv fn add_row(path: str, x: i64) needs { Sys } fails { sql.Error } {
+    provide { Open(path) } {
+        let _ = sql.exec("INSERT INTO p VALUES (?)", [sql.int(x)])?
+    }
+}
+
+priv fn open_twice(path: str, alias: str) -> i64 needs { Sys } fails { sql.Error } {
+    provide { Open(path) } {
+        create()?
+        add_row(path, 1)?
+        add_row(alias, 2)?
+        let _ = sql.exec("INSERT INTO p VALUES (3)", [])?
+        let other: Result<(), sql.Error> = try {
+            provide { OpenWith(path, Options { read_only: true }) } {}
+        }
+        if failure(move other) != .Some(sql.Error.Connection) { fail sql.Error.Internal }
+    }
+    provide { Open(path) } { sql.scalar<i64>("SELECT sum(x) FROM p", [])? }
+}
+
+test "opening one file twice in a process shares it instead of forking it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("czernina")?
+        let path = std.path.join(dir.path(), "shared.duckdb")
+        let alias = std.path.join(dir.path(), "./shared.duckdb")
+        let found: Result<i64, sql.Error> = try {
+            provide { Sys } { open_twice(path, alias)? }
+        }
+        std.r#test.TempDir.close(move dir)?
+        assert (found.ok() ?? -1) == 6
+    }
+}

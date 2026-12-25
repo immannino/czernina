@@ -122,7 +122,7 @@ priv fn scope_id(tx: sql.TxScope) -> u64 fails { sql.Error } {
 
 priv fn conn_run(conn: Conn, tx: sql.TxScope, kind: sql.BatchKind, query: str, params: [sql.Val]) -> sql.BatchOut needs { Sys } fails { sql.Error } {
     let id = scope_id(tx)?
-    let call = Call { raw: Sys.czk_prepare(conn.raw, query) }
+    let call = Call { raw: Sys.czk_prepare(conn.raw, id, query) }
     defer call_free(move call)
     check(call.raw)?
     bind(conn.raw, call.raw, params)?
