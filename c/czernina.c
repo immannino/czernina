@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* Keep in step with `error_from_kind` in run.blood. */
 enum {
@@ -29,6 +30,15 @@ typedef struct {
     uint64_t next_tx;
     char *last_error;
     int poisoned;         /* the open transaction must not commit */
+
+    /* Query timeout. `watch` guards the fields below; the thread exists when `timeout_ms` is set. */
+    uint64_t timeout_ms;
+    pthread_t watchdog;
+    pthread_mutex_t watch;
+    pthread_cond_t wake;
+    struct timespec deadline;
+    int running;          /* a statement is executing and has a deadline */
+    int closing;
 } czk_db;
 
 typedef struct {
@@ -145,7 +155,84 @@ static czk_call *new_call(czk_db *db) {
     return c;
 }
 
+/* ---- query timeout ------------------------------------------------------ */
+
+/* Deadlines use the monotonic clock, so that setting the wall clock cannot move them.
+ * macOS cannot put a condition variable on that clock and waits for a duration instead. */
+static void wait_until(czk_db *db, const struct timespec *deadline) {
+#ifdef __APPLE__
+    struct timespec now, left;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    left.tv_sec = deadline->tv_sec - now.tv_sec;
+    left.tv_nsec = deadline->tv_nsec - now.tv_nsec;
+    if (left.tv_nsec < 0) { left.tv_nsec += 1000000000L; left.tv_sec--; }
+    if (left.tv_sec >= 0) pthread_cond_timedwait_relative_np(&db->wake, &db->watch, &left);
+#else
+    pthread_cond_timedwait(&db->wake, &db->watch, deadline);
+#endif
+}
+
+static int passed(const struct timespec *deadline) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec > deadline->tv_sec || (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec);
+}
+
+static void *watch_queries(void *arg) {
+    czk_db *db = arg;
+    pthread_mutex_lock(&db->watch);
+    while (!db->closing) {
+        if (!db->running) {
+            pthread_cond_wait(&db->wake, &db->watch);
+        } else if (passed(&db->deadline)) {
+            /* Interrupt under `watch`, so that it cannot land on a later statement. Repeat,
+             * because a script resets the flag as it starts each statement. */
+            duckdb_interrupt(db->con);
+            clock_gettime(CLOCK_MONOTONIC, &db->deadline);
+            db->deadline.tv_nsec += 10000000L;
+            if (db->deadline.tv_nsec >= 1000000000L) { db->deadline.tv_nsec -= 1000000000L; db->deadline.tv_sec++; }
+        } else {
+            wait_until(db, &db->deadline);
+        }
+    }
+    pthread_mutex_unlock(&db->watch);
+    return NULL;
+}
+
+static int start_watchdog(czk_db *db) {
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+#ifndef __APPLE__
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+#endif
+    pthread_mutex_init(&db->watch, NULL);
+    pthread_cond_init(&db->wake, &attr);
+    pthread_condattr_destroy(&attr);
+    return pthread_create(&db->watchdog, NULL, watch_queries, db) == 0;
+}
+
+static void set_running(czk_db *db, int running) {
+    if (!db->timeout_ms) return;
+    pthread_mutex_lock(&db->watch);
+    db->running = running;
+    if (running) {
+        clock_gettime(CLOCK_MONOTONIC, &db->deadline);
+        db->deadline.tv_sec += (time_t)(db->timeout_ms / 1000);
+        db->deadline.tv_nsec += (long)(db->timeout_ms % 1000) * 1000000L;
+        if (db->deadline.tv_nsec >= 1000000000L) { db->deadline.tv_nsec -= 1000000000L; db->deadline.tv_sec++; }
+    }
+    pthread_cond_signal(&db->wake);
+    pthread_mutex_unlock(&db->watch);
+}
+
 /* ---- database ----------------------------------------------------------- */
+
+/* Why the last open on this thread failed. */
+static __thread char open_error[1024];
+
+static void set_open_error(const char *message) {
+    snprintf(open_error, sizeof open_error, "%s", message ? message : "DuckDB could not open the database");
+}
 
 /* `settings` is a run of NUL-terminated name, value pairs. */
 static int apply_settings(duckdb_config config, const uint8_t *settings, size_t len) {
@@ -156,7 +243,10 @@ static int apply_settings(duckdb_config config, const uint8_t *settings, size_t 
         const char *value = nul + 1;
         nul = memchr(value, 0, (size_t)(end - value));
         if (!nul) return 0;
-        if (duckdb_set_config(config, name, value) != DuckDBSuccess) return 0;
+        if (duckdb_set_config(config, name, value) != DuckDBSuccess) {
+            snprintf(open_error, sizeof open_error, "invalid value for setting %s: %s", name, value);
+            return 0;
+        }
         p = nul + 1;
     }
     return 1;
@@ -171,14 +261,27 @@ static void create_instances(void) { instances = duckdb_create_instance_cache();
 
 /* Every in-memory database stays separate. */
 static int open_database(const char *path, duckdb_database *out, duckdb_config config) {
-    if (!*path || strncmp(path, ":memory:", 8) == 0) return duckdb_open_ext(path, out, config, NULL) == DuckDBSuccess;
-    pthread_once(&instances_once, create_instances);
-    return instances && duckdb_get_or_create_from_cache(instances, path, out, config, NULL) == DuckDBSuccess;
+    char *error = NULL;
+    duckdb_state state = DuckDBError;
+    if (!*path || strncmp(path, ":memory:", 8) == 0) {
+        state = duckdb_open_ext(path, out, config, &error);
+    } else {
+        pthread_once(&instances_once, create_instances);
+        if (instances) state = duckdb_get_or_create_from_cache(instances, path, out, config, &error);
+    }
+    if (state != DuckDBSuccess) set_open_error(error);
+    duckdb_free(error);
+    return state == DuckDBSuccess;
 }
 
-uint64_t czk_open(const uint8_t *path, size_t len, const uint8_t *settings, size_t settings_len) {
+uint64_t czk_open(const uint8_t *path, size_t len, const uint8_t *settings, size_t settings_len,
+                  uint64_t timeout_ms) {
     duckdb_config config = NULL;
-    if (len && memchr(path, 0, len)) return 0;
+    open_error[0] = 0;
+    if (len && memchr(path, 0, len)) {
+        set_open_error("path contains a NUL byte");
+        return 0;
+    }
     czk_db *db = calloc(1, sizeof *db);
     char *p = copy_str(path, len);
     if (!db || !p) goto fail_alloc;
@@ -189,6 +292,13 @@ uint64_t czk_open(const uint8_t *path, size_t len, const uint8_t *settings, size
         goto fail_alloc;
     }
     pthread_mutex_init(&db->lock, NULL);
+    db->timeout_ms = timeout_ms;
+    if (timeout_ms && !start_watchdog(db)) {
+        set_open_error("could not start the query timeout thread");
+        duckdb_disconnect(&db->con);
+        duckdb_close(&db->db);
+        goto fail_alloc;
+    }
     duckdb_destroy_config(&config);
     free(p);
     return (uint64_t)(uintptr_t)db;
@@ -199,8 +309,21 @@ fail_alloc:
     return 0;
 }
 
+size_t czk_open_error_len(void) { return strlen(open_error); }
+
+size_t czk_open_error_copy(uint8_t *out, size_t cap) { return copy_out(open_error, strlen(open_error), out, cap); }
+
 void czk_close(uint64_t h) {
     czk_db *db = DB(h);
+    if (db->timeout_ms) {
+        pthread_mutex_lock(&db->watch);
+        db->closing = 1;
+        pthread_cond_signal(&db->wake);
+        pthread_mutex_unlock(&db->watch);
+        pthread_join(db->watchdog, NULL);
+        pthread_mutex_destroy(&db->watch);
+        pthread_cond_destroy(&db->wake);
+    }
     duckdb_disconnect(&db->con); /* rolls back an open transaction */
     duckdb_close(&db->db);
     pthread_mutex_destroy(&db->lock);
@@ -345,7 +468,11 @@ void czk_execute(uint64_t h, uint64_t tx) {
     duckdb_state state = DuckDBError;
     pthread_mutex_lock(&c->db->lock);
     int scope = check_scope(c->db, tx, &message);
-    if (scope == CZK_OK) state = duckdb_execute_prepared(c->stmt, &c->result);
+    if (scope == CZK_OK) {
+        set_running(c->db, 1);
+        state = duckdb_execute_prepared(c->stmt, &c->result);
+        set_running(c->db, 0);
+    }
     pthread_mutex_unlock(&c->db->lock);
     if (scope != CZK_OK) fail(c, scope, message);
     else take_result(c, state);
@@ -364,7 +491,9 @@ uint64_t czk_script(uint64_t h, const uint8_t *sql, size_t len) {
         pthread_mutex_lock(&c->db->lock);
         int scope = check_scope(c->db, 0, &message);
         if (scope == CZK_OK) {
+            set_running(c->db, 1);
             state = duckdb_query(c->db->con, text, &c->result);
+            set_running(c->db, 0);
             stray = roll_back_stray(c->db);
         }
         pthread_mutex_unlock(&c->db->lock);

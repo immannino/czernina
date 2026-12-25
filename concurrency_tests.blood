@@ -16,7 +16,7 @@ priv fn bump(path: str) -> Option<sql.Error> needs { Sys } {
 priv fn hammer(path: str) -> (u64, i64) needs { Sys, std.tasks.Tasks } fails { sql.Error } {
     provide { Open(path) } {
         sql.exec_script("CREATE TABLE counter(n BIGINT); INSERT INTO counter VALUES (0)")?
-        let results = std.tasks.for_n_bounded(200, 8, |i: u64| -> Option<sql.Error> { bump(path) })
+        let results = std.tasks.for_n_bounded(200, 8, |_i: u64| -> Option<sql.Error> { bump(path) })
         let failed: u64 = 0
         for i in 0..results.len() {
             if results[i] != .None {
