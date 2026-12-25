@@ -86,7 +86,6 @@ workflows off after 60 days without repository activity; turn it back on from th
 
 ## Not done yet
 
-- No `LICENSE`, so others have no right to reuse the code.
 - The site shows DuckDB's logo without the written approval their
   [trademark guidelines](https://duckdb.org/trademark_guidelines) require.
 - macOS is not in CI.
