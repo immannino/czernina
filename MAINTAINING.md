@@ -11,7 +11,7 @@ How to follow Blood and DuckDB releases, and what must be true before a release.
 
 | Czernina | Blood | DuckDB |
 |---|---|---|
-| 0.2.0 | 0.0.23 | 2.0.1 |
+| 0.2.0 | 0.0.23, 0.0.22 (consumer smoke test) | 2.0.1 |
 | 0.1.0 | 0.0.22, 0.0.23 (consumer smoke test) | 2.0.1 |
 
 ## Versions
@@ -28,7 +28,7 @@ Never move or delete a published tag: lock files record the commit behind it.
 
 | What | Source of truth | Also written in |
 |---|---|---|
-| 0.2.0 | 0.0.23 | 2.0.1 |
+| 0.2.0 | 0.0.23, 0.0.22 (consumer smoke test) | 2.0.1 |
 | Blood | `workspace.blood` | `package.lock`, `README.md`, `site/template.html` |
 | DuckDB | `.github/scripts/setup-linux.sh` (with two checksums) | `README.md`, `site/template.html` |
 | Czernina | `version` in `package.blood` and the Git tag | `README.md`, `site/build.py` |
