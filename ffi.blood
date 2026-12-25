@@ -3,7 +3,7 @@ namespace czernina
 
 /// The shim's C functions. Every operation is private: the layers in this package are the only way in.
 pub shareable extern service Sys {
-    priv fn czk_open(path: [u8]) -> u64 = "czk_open";
+    priv fn czk_open(path: [u8], settings: [u8]) -> u64 = "czk_open";
     priv fn czk_close(db: u64) = "czk_close";
     priv fn czk_last_error_len(db: u64) -> std.ffi.CSize = "czk_last_error_len";
     priv fn czk_last_error_copy(db: u64, mut out: [u8]) -> std.ffi.CSize = "czk_last_error_copy";
@@ -23,6 +23,17 @@ pub shareable extern service Sys {
     priv fn czk_begin(db: u64, read_only: i64) -> u64 = "czk_begin";
     priv fn czk_finish(db: u64, tx: u64, commit: i64) -> u64 = "czk_finish";
     priv fn czk_tx_id(call: u64) -> u64 = "czk_tx_id";
+
+    priv fn czk_appender(db: u64, tx: u64, table: [u8]) -> u64 = "czk_appender";
+    priv fn czk_append_column(call: u64, name: [u8]) = "czk_append_column";
+    priv fn czk_append_null(call: u64) = "czk_append_null";
+    priv fn czk_append_bool(call: u64, v: i64) = "czk_append_bool";
+    priv fn czk_append_int(call: u64, v: i64) = "czk_append_int";
+    priv fn czk_append_real(call: u64, v: f64) = "czk_append_real";
+    priv fn czk_append_text(call: u64, v: [u8]) = "czk_append_text";
+    priv fn czk_append_blob(call: u64, v: [u8]) = "czk_append_blob";
+    priv fn czk_append_end_row(call: u64) = "czk_append_end_row";
+    priv fn czk_append_finish(call: u64) -> i64 = "czk_append_finish";
 
     priv fn czk_error_kind(call: u64) -> i64 = "czk_error_kind";
     priv fn czk_changes(call: u64) -> i64 = "czk_changes";
@@ -48,8 +59,8 @@ priv linear struct Call {
     priv raw: u64,
 }
 
-priv fn conn_open(path: str) -> Conn needs { Sys } fails { sql.Error } {
-    let raw = Sys.czk_open(path)
+priv fn conn_open(path: str, settings: [u8]) -> Conn needs { Sys } fails { sql.Error } {
+    let raw = Sys.czk_open(path, settings)
     if raw == 0 { fail sql.Error.Connection }
     Conn { raw }
 }

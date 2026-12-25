@@ -42,6 +42,8 @@ typedef struct {
     int err_kind;
     char *err;
     uint64_t tx_id;  /* set by czk_begin */
+    duckdb_appender appender; /* set by czk_appender */
+    idx_t appended;           /* rows ended on `appender` */
     /* current cell */
     int64_t cell_int;
     double cell_real;
@@ -135,20 +137,39 @@ static czk_call *new_call(czk_db *db) {
 
 /* ---- database ----------------------------------------------------------- */
 
-uint64_t czk_open(const uint8_t *path, size_t len) {
+/* `settings` is a run of NUL-terminated name, value pairs. */
+static int apply_settings(duckdb_config config, const uint8_t *settings, size_t len) {
+    const char *p = (const char *)settings, *end = p + len;
+    while (p < end) {
+        const char *name = p, *nul = memchr(p, 0, (size_t)(end - p));
+        if (!nul) return 0;
+        const char *value = nul + 1;
+        nul = memchr(value, 0, (size_t)(end - value));
+        if (!nul) return 0;
+        if (duckdb_set_config(config, name, value) != DuckDBSuccess) return 0;
+        p = nul + 1;
+    }
+    return 1;
+}
+
+uint64_t czk_open(const uint8_t *path, size_t len, const uint8_t *settings, size_t settings_len) {
+    duckdb_config config = NULL;
     if (len && memchr(path, 0, len)) return 0;
     czk_db *db = calloc(1, sizeof *db);
     char *p = copy_str(path, len);
     if (!db || !p) goto fail_alloc;
-    if (duckdb_open(p, &db->db) != DuckDBSuccess) goto fail_alloc;
+    if (duckdb_create_config(&config) != DuckDBSuccess || !apply_settings(config, settings, settings_len)) goto fail_alloc;
+    if (duckdb_open_ext(p, &db->db, config, NULL) != DuckDBSuccess) goto fail_alloc;
     if (duckdb_connect(db->db, &db->con) != DuckDBSuccess) {
         duckdb_close(&db->db);
         goto fail_alloc;
     }
     pthread_mutex_init(&db->lock, NULL);
+    duckdb_destroy_config(&config);
     free(p);
     return (uint64_t)(uintptr_t)db;
 fail_alloc:
+    duckdb_destroy_config(&config);
     free(p);
     free(db);
     return 0;
@@ -350,6 +371,72 @@ uint64_t czk_finish(uint64_t h, uint64_t tx, int64_t commit) {
 
 uint64_t czk_tx_id(uint64_t h) { return CALL(h)->tx_id; }
 
+/* ---- bulk append -------------------------------------------------------- */
+
+static void fail_appender(czk_call *c) {
+    duckdb_error_data data = duckdb_appender_error_data(c->appender);
+    const char *m = duckdb_error_data_message(data);
+    fail(c, kind_from_type(duckdb_error_data_error_type(data), m), m);
+    duckdb_destroy_error_data(&data);
+}
+
+/* Appending is only allowed inside the open transaction, so that a failure can undo it. */
+uint64_t czk_appender(uint64_t h, uint64_t tx, const uint8_t *table, size_t len) {
+    czk_call *c = new_call(DB(h));
+    char *name = copy_str(table, len);
+    const char *message = NULL;
+    if (!name) {
+        fail(c, CZK_INTERNAL, "out of memory");
+    } else if (len && memchr(table, 0, len)) {
+        fail(c, CZK_USAGE, "table name contains a NUL byte");
+    } else {
+        pthread_mutex_lock(&c->db->lock);
+        int scope = tx == 0 ? CZK_TRANSACTION : check_scope(c->db, tx, &message);
+        pthread_mutex_unlock(&c->db->lock);
+        if (scope != CZK_OK) fail(c, scope, message ? message : "no open transaction");
+        else if (duckdb_appender_create(c->db->con, NULL, name, &c->appender) != DuckDBSuccess) fail_appender(c);
+    }
+    free(name);
+    return (uint64_t)(uintptr_t)c;
+}
+
+void czk_append_column(uint64_t h, const uint8_t *column, size_t len) {
+    czk_call *c = CALL(h);
+    if (c->err_kind != CZK_OK) return;
+    char *name = copy_str(column, len);
+    if (!name || (len && memchr(column, 0, len))) fail(c, CZK_USAGE, "invalid column name");
+    else if (duckdb_appender_add_column(c->appender, name) != DuckDBSuccess) fail_appender(c);
+    free(name);
+}
+
+#define APPEND(expr)                                              \
+    do {                                                          \
+        czk_call *c = CALL(h);                                    \
+        if (c->err_kind == CZK_OK && (expr) != DuckDBSuccess)     \
+            fail_appender(c);                                     \
+    } while (0)
+
+void czk_append_null(uint64_t h) { APPEND(duckdb_append_null(c->appender)); }
+void czk_append_bool(uint64_t h, int64_t v) { APPEND(duckdb_append_bool(c->appender, v != 0)); }
+void czk_append_int(uint64_t h, int64_t v) { APPEND(duckdb_append_int64(c->appender, v)); }
+void czk_append_real(uint64_t h, double v) { APPEND(duckdb_append_double(c->appender, v)); }
+void czk_append_text(uint64_t h, const uint8_t *p, size_t len) {
+    APPEND(duckdb_append_varchar_length(c->appender, len ? (const char *)p : "", len));
+}
+void czk_append_blob(uint64_t h, const uint8_t *p, size_t len) {
+    APPEND(duckdb_append_blob(c->appender, len ? (const void *)p : (const void *)"", len));
+}
+void czk_append_end_row(uint64_t h) {
+    APPEND(duckdb_appender_end_row(c->appender));
+    if (CALL(h)->err_kind == CZK_OK) CALL(h)->appended++;
+}
+
+/* Write everything still buffered. Returns the number of rows appended. */
+int64_t czk_append_finish(uint64_t h) {
+    APPEND(duckdb_appender_close(c->appender));
+    return CALL(h)->err_kind == CZK_OK ? (int64_t)CALL(h)->appended : 0;
+}
+
 /* ---- results ------------------------------------------------------------ */
 
 int64_t czk_error_kind(uint64_t h) { return CALL(h)->err_kind; }
@@ -533,6 +620,10 @@ void czk_free(uint64_t h) {
     if (c->chunk) duckdb_destroy_data_chunk(&c->chunk);
     if (c->has_result) duckdb_destroy_result(&c->result);
     if (c->stmt) duckdb_destroy_prepare(&c->stmt);
+    if (c->appender) {
+        duckdb_appender_clear(c->appender); /* destroying would otherwise write buffered rows */
+        duckdb_appender_destroy(&c->appender);
+    }
     free(c->err);
     free(c);
 }

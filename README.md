@@ -66,6 +66,26 @@ Always provide `czernina.Sys` (the native bindings) together with a database lay
 
 Both close the database when the `provide` block ends.
 
+## Bulk append
+
+`czernina.append` loads rows with DuckDB's appender, which is far faster than `INSERT` for large
+loads. Columns you leave out get their default. Either every row is written or none is.
+
+```blood
+let written = czernina.append("dishes", ["id", "name"], dishes.view_of(), |dish: Dish, mut out: Vec<sql.Val>| {
+    out.push(sql.int(dish.id))
+    out.push(sql.text(dish.name))
+})?
+```
+
+It runs in its own transaction, so it fails with `sql.Error.Busy` while another is open. Inside a
+transaction, use `czernina.append_in(tx.id(), ...)`. The rows are encoded in memory before writing.
+
+## Open options
+
+`czernina.OpenWith(path, czernina.Options { ... })` takes `read_only`, `memory_limit`, `threads` and
+`external_access`. A `path` of `""` is an in-memory database.
+
 See [`examples/`](examples/README.md) for CSV and Parquet, migrations and transactions, and error handling.
 
 ## Error messages
@@ -103,14 +123,15 @@ A database that cannot be opened fails with `sql.Error.Connection` and no messag
 - **One connection per database.** While a transaction is open, statements outside it fail with
   `sql.Error.Busy`.
 - **One statement per query.** Use `sql.exec_script` for several.
-- **Results are copied in full** into `sql.Rows`. There is no streaming, bulk append or Arrow yet.
+- **Results are copied in full** into `sql.Rows`. There is no streaming or Arrow yet.
 - **`sql.Error.Syntax { at }` is always `0`.** It also covers unknown tables and columns.
 
 ## Security
 
 Blood's capabilities do not sandbox DuckDB. SQL can read and write files and reach the network
-(`COPY`, `read_csv`, extensions), even on `czernina.Memory`. Never run untrusted SQL. Bind values
-as parameters instead of building them into the query.
+(`COPY`, `read_csv`, extensions), even on `czernina.Memory`. `OpenWith` with `external_access: false`
+turns that off, but still never run untrusted SQL: it can read and change the database and use memory
+and CPU. Bind values as parameters instead of building them into the query.
 
 ## Develop
 
