@@ -5,8 +5,7 @@
 Named after the Polish duck blood soup.
 
 Early software for a pre-alpha language. Tested with **Blood 0.0.22** and **DuckDB 2.0.1** on
-Apple Silicon (macOS 15) and in CI on
-Linux x86_64 and arm64.
+Apple Silicon (macOS 15) and in CI on Linux x86_64 and arm64. DuckDB 1.x does not compile.
 
 ## Install
 
@@ -134,4 +133,5 @@ Pushes to `main` that change `site/` or `examples/` deploy it to <https://czerni
 
 ## CI
 
-`.github/workflows/ci.yml` checks, lints, tests and runs the examples on Linux x86_64 and arm64.
+`.github/workflows/ci.yml` checks, lints, tests (also under ASan and UBSan) and runs the examples on Linux
+x86_64 and arm64. See [`MAINTAINING.md`](MAINTAINING.md) for upgrades, releases and supported versions.

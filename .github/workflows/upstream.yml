@@ -1,0 +1,66 @@
+name: Upstream
+
+# Weekly: is there a newer Blood or DuckDB than the pins? Try a new Blood, then open an issue.
+on:
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      title: ${{ steps.compare.outputs.title }}
+      trial: ${{ steps.trial.outcome }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: compare
+        run: |
+          pinned_blood=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' workspace.blood)
+          pinned_duckdb=$(sed -n 's/^DUCKDB_VERSION=//p' .github/scripts/setup-linux.sh)
+          blood=$(gh release view -R anomalyco/blood --json tagName -q .tagName)
+          duckdb=$(gh release view -R duckdb/duckdb --json tagName -q .tagName)
+          blood=${blood#v} duckdb=${duckdb#v}
+          echo "pinned Blood $pinned_blood, DuckDB $pinned_duckdb; latest Blood $blood, DuckDB $duckdb"
+          echo "blood=$blood" >> "$GITHUB_OUTPUT"
+          echo "blood_is_new=$([ "$blood" = "$pinned_blood" ] || echo yes)" >> "$GITHUB_OUTPUT"
+          if [ "$blood" != "$pinned_blood" ] || [ "$duckdb" != "$pinned_duckdb" ]; then
+            echo "title=Upstream: Blood $blood, DuckDB $duckdb" >> "$GITHUB_OUTPUT"
+          fi
+      - id: trial
+        name: Try the new Blood
+        if: steps.compare.outputs.blood_is_new == 'yes'
+        continue-on-error: true
+        env:
+          BLOOD_VERSION: ${{ steps.compare.outputs.blood }}
+          GH_TOKEN: ""
+        run: |
+          sed -i "s/toolchain: \".*\"/toolchain: \"$BLOOD_VERSION\"/" workspace.blood
+          sh .github/scripts/setup-linux.sh
+          "$HOME/.blood/bin/blood" pkg update
+          sh .github/scripts/test.sh
+
+  report:
+    needs: check
+    if: needs.check.outputs.title != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: ${{ needs.check.outputs.title }}
+      TRIAL: ${{ needs.check.outputs.trial }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          if gh issue list --state all --limit 100 --json title -q '.[].title' | grep -qxF "$TITLE"; then
+            exit 0
+          fi
+          gh issue create --title "$TITLE" --body "A newer upstream release is out. Blood trial run: **$TRIAL** ([log]($RUN)). Follow MAINTAINING.md to upgrade."

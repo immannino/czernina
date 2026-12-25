@@ -9,6 +9,12 @@ permissions:
   contents: read
 
 jobs:
+  versions:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh .github/scripts/check-versions.sh
+
   linux:
     strategy:
       fail-fast: false
@@ -20,3 +26,10 @@ jobs:
       - uses: actions/checkout@v5
       - run: sh .github/scripts/setup-linux.sh
       - run: sh .github/scripts/test.sh
+      - name: Sanitizers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev"
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood test --asan
+          blood test --ubsan

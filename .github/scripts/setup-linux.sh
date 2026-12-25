@@ -3,7 +3,10 @@
 set -eu
 
 DUCKDB_VERSION=2.0.1
-BLOOD_VERSION=0.0.22
+# The Blood pin lives in workspace.blood. Set BLOOD_VERSION to try another release.
+root=$(cd "$(dirname "$0")/../.." && pwd)
+BLOOD_VERSION=${BLOOD_VERSION:-$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' "$root/workspace.blood")}
+[ -n "$BLOOD_VERSION" ] || { echo "no toolchain pin in workspace.blood" >&2; exit 1; }
 
 case "$(uname -m)" in
   x86_64) arch=amd64; sha=e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e ;;

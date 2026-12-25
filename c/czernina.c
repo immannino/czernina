@@ -12,13 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Keep in step with `error_from_kind` in layer.blood. */
+/* Keep in step with `error_from_kind` in run.blood. */
 enum {
     CZK_OK = 0, CZK_CONNECTION, CZK_BUSY, CZK_TIMEOUT, CZK_UNIQUE, CZK_FOREIGN_KEY,
     CZK_CONSTRAINT, CZK_SYNTAX, CZK_DECODE, CZK_TRANSACTION, CZK_USAGE, CZK_INTERNAL
 };
 
-/* Keep in step with `read_cell` in layer.blood. */
+/* Keep in step with `read_cell` in run.blood. */
 enum { CELL_NULL = 0, CELL_BOOL, CELL_INT, CELL_REAL, CELL_TEXT, CELL_BYTES, CELL_UNSUPPORTED, CELL_OVERFLOW };
 
 typedef struct {
