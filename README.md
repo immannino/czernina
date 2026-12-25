@@ -115,6 +115,7 @@ as parameters instead of building them into the query.
 ## Develop
 
 ```sh
+blood pkg fetch   # once, on a fresh clone
 blood test && blood check && blood lint
 (cd examples && blood run quickstart.main)
 ```
@@ -127,3 +128,9 @@ blood test && blood check && blood lint
 python3 site/build.py
 python3 -m http.server 8765 --directory site
 ```
+
+Pushes to `main` that change `site/` or `examples/` deploy it to <https://czernina.ope.cool> with GitHub Pages.
+
+## CI
+
+`.github/workflows/ci.yml` checks, lints, tests and runs the examples on Linux x86_64 and arm64.

@@ -1,0 +1,245 @@
+/// The rest of `pkg/sql` on top of DuckDB: query builder, tables, patches, bulk helpers,
+/// batches, retries and middleware.
+namespace czernina
+
+@derive(sql.Table, Eq, Show)
+@sql.Table(name: "soups")
+priv struct Soup {
+    priv id: i64,
+    @sql.Table(unique: true)
+    priv name: str,
+    priv note: Option<str>,
+    priv price: f64,
+    priv hot: bool,
+    priv photo: Vec<u8>,
+}
+
+@derive(sql.Patch)
+priv struct SoupPatch {
+    priv name: std.FieldPatch<str> = .Unchanged,
+    priv note: std.FieldPatch<Option<str>> = .Unchanged,
+}
+
+@derive(sql.Row)
+priv struct Item {
+    priv id: i64,
+    priv label: str,
+}
+
+priv fn soup(id: i64, name: str) -> Soup {
+    Soup { id, name: name.clone(), note: .None, price: 12.5, hot: true, photo: [1, 2] }
+}
+
+priv fn create_soups() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(Soup.create_table_sql(sql.Db.dialect()))?
+}
+
+priv fn create_items() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE items(id BIGINT PRIMARY KEY, label VARCHAR NOT NULL)")?
+}
+
+priv fn items(n: i64) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in 0..n { out.push(Item { id: i, label: "item $i" }) }
+    out
+}
+
+priv fn insert_items(rows: [Item], max_binds: u64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.insert_many_chunked("items", ["id", "label"], rows, max_binds, |item: Item, mut out: Vec<sql.Val>| {
+        out.push(sql.int(item.id))
+        out.push(sql.text(item.label))
+    })?
+}
+
+priv fn item_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar<i64>("SELECT count(*) FROM items", [])?
+}
+
+test "@derive(sql.Table) creates a table and does find, insert, update and delete" {
+    provide { Sys, Memory } {
+        create_soups()?
+        assert Soup.insert(soup(1, "czernina"))? == 1
+        assert Soup.find(1)? == .Some(soup(1, "czernina"))
+        assert failure(try Soup.insert(soup(2, "czernina"))) == .Some(sql.Error.UniqueViolation)
+
+        let changed = soup(1, "żurek")
+        assert Soup.update(changed)? == 1
+        assert Soup.find(1)? == .Some(soup(1, "żurek"))
+
+        assert Soup.delete(1)? == 1
+        assert Soup.find(1)? == .None
+    }
+}
+
+test "patches change only the fields that are set" {
+    provide { Sys, Memory } {
+        create_soups()?
+        let _ = Soup.insert(soup(1, "czernina"))?
+        let noted: Soup = sql.patch_one<Soup, SoupPatch, i64>(1, SoupPatch { note: .Set { value: .Some("duck") } })?
+        assert noted.name == "czernina" && (noted.note ?? "") == "duck"
+        let missing: Option<Soup> = sql.patch_opt<Soup, SoupPatch, i64>(9, SoupPatch { note: .Clear })?
+        assert missing.is_none()
+    }
+}
+
+test "sql\"...\" queries bind values, and Update and column work" {
+    provide { Sys, Memory } {
+        create_items()?
+        assert insert_items(items(5).view_of(), 100)? == 5
+        let min: i64 = 3
+        let found: Vec<i64> = sql.column<i64>(sql"SELECT id FROM items WHERE id >= $min ORDER BY id")?
+        assert found.len() == 2 && found[0] == 3 && found[1] == 4
+
+        let u = sql.Update.new("items")?
+        u.set("label", sql.text("renamed"))?
+        u.where_eq("id", sql.int(3))?
+        assert u.exec()? == 1
+        assert sql.scalar<str>("SELECT label FROM items WHERE id = 3", [])? == "renamed"
+    }
+}
+
+test "insert_many splits large inserts and keeps every row" {
+    provide { Sys, Memory } {
+        create_items()?
+        assert insert_items(items(2500).view_of(), 1000)? == 2500
+        assert item_count()? == 2500
+    }
+}
+
+test "insert_many rolls back every chunk when one fails" {
+    provide { Sys, Memory } {
+        create_items()?
+        let rows = items(30)
+        rows.push(Item { id: 0, label: "duplicate" })
+        assert failure(try insert_items(rows.view_of(), 20)) == .Some(sql.Error.UniqueViolation)
+        assert item_count()? == 0
+    }
+}
+
+test "insert_many inside a transaction works in one chunk and is refused in several" {
+    provide { Sys, Memory } {
+        create_items()?
+        let few = items(3)
+        let many = items(30)
+        let tid = sql.Db.begin(.Deferred)?
+        provide { sql.InTx(tid) } {
+            assert failure(try insert_items(many.view_of(), 20)) == .Some(sql.Error.Usage)
+            assert insert_items(few.view_of(), 100)? == 3
+        }
+        sql.Db.commit(tid)?
+        assert item_count()? == 3
+    }
+}
+
+test "Batch runs its statements in order" {
+    provide { Sys, Memory } {
+        create_items()?
+        let b = sql.batch()
+        let added = b.exec(sql"INSERT INTO items VALUES (1, 'a'), (2, 'b')")
+        let removed = b.exec(sql"DELETE FROM items WHERE id = 1")
+        let out = b.run()?
+        assert out.exec(added)? == 2 && out.exec(removed)? == 1
+        assert item_count()? == 1
+    }
+}
+
+test "tx_retry commits a successful body" {
+    provide { Sys, Memory } {
+        create_items()?
+        let done: i64 = sql.tx_retry(3, |mut tx: sql.Tx| -> Result<i64, sql.Error> {
+            try { tx.exec(sql"INSERT INTO items VALUES (1, 'a')")? }
+        })?
+        assert done == 1
+        assert item_count()? == 1
+    }
+}
+
+test "tx_write commits, and savepoint is refused" {
+    provide { Sys, Memory } {
+        create_items()?
+        let n: i64 = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            tx.exec(sql"INSERT INTO items VALUES (1, 'a')")?
+        })?
+        assert n == 1
+        let tid = sql.Db.begin(.Deferred)?
+        provide { sql.InTx(tid) } {
+            assert failure(try sql.Db.begin(.Deferred)) == .Some(sql.Error.Usage)
+        }
+        sql.Db.rollback(tid)?
+    }
+}
+
+test "ReadOnly blocks writes and DuckDB enforces read-only transactions" {
+    provide { Sys, Memory } {
+        create_items()?
+        provide { sql.ReadOnly } {
+            assert item_count()? == 0
+            assert failure(try sql.exec("INSERT INTO items VALUES (1, 'a')", [])) == .Some(sql.Error.Usage)
+        }
+        let tid = sql.Db.begin(.ReadOnly)?
+        let write: Result<sql.BatchOut, sql.Error> = try sql.Db.run(.In(tid), .Exec, "INSERT INTO items VALUES (1, 'a')", [], 0)
+        assert write.is_err()
+        sql.Db.rollback(tid)?
+        assert item_count()? == 0
+    }
+}
+
+test "QueryBudget and SlowLog wrap the adapter" {
+    provide { std.sys.Host } {
+        let found: Result<(), sql.Error> = try {
+            provide { Sys, Memory } {
+                create_items()?
+                provide { sql.QueryBudget(1) } {
+                    assert item_count()? == 0
+                    assert failure(try item_count()) == .Some(sql.Error.Usage)
+                }
+                provide { std.Log.Null, sql.SlowLog(1000) } {
+                    assert item_count()? == 0
+                }
+            }
+        }
+        assert found.is_ok()
+    }
+}
+
+test "load_many groups rows by key and each can stop early" {
+    provide { Sys, Memory } {
+        create_items()?
+        let _ = insert_items(items(10).view_of(), 100)?
+        let ids: Vec<i64> = [2, 4, 4, 99]
+        let found = sql.load_many<Item, i64>("items", "id", ids.view_of(), |item: Item| -> i64 { item.id })?
+        assert found.len() == 2
+
+        let seen: Vec<i64> = []
+        sql.each<Item>(sql"SELECT id, label FROM items ORDER BY id", |move item: Item| -> sql.Step {
+            seen.push(item.id)
+            if item.id == 2 { .Stop } else { .Continue }
+        })?
+        assert seen.len() == 3
+    }
+}
+
+test "insert_many splits at DuckDB's parameter limit" {
+    provide { Sys, Memory } {
+        create_items()?
+        let rows = items(33_000)
+        assert sql.insert_many("items", ["id", "label"], rows.view_of(), |item: Item, mut out: Vec<sql.Val>| {
+            out.push(sql.int(item.id))
+            out.push(sql.text(item.label))
+        })? == 33_000
+        assert item_count()? == 33_000
+    }
+}
+
+test "tx_retry gives up with Busy while another transaction is open" {
+    provide { Sys, Memory } {
+        let held = sql.Db.begin(.Deferred)?
+        let tried: Result<i64, sql.Error> = try {
+            sql.tx_retry(3, |mut tx: sql.Tx| -> Result<i64, sql.Error> {
+                try { tx.scalar<i64>(sql"SELECT 1")? }
+            })?
+        }
+        assert failure(move tried) == .Some(sql.Error.Busy)
+        sql.Db.rollback(held)?
+    }
+}
