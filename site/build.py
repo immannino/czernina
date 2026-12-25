@@ -92,6 +92,8 @@ INSTALL = tabs("install", [
 SAMPLES = tabs("ex", [(label, example(name, blurb, out)) for name, label, blurb, out in EXAMPLES])
 
 page = (HERE / "template.html").read_text()
+# Comments are notes for whoever edits the template, not for visitors.
+page = re.sub(r"<!--[\s\S]*?-->\n?", "", page)
 page = page.replace("{{INSTALL}}", INSTALL).replace("{{EXAMPLES}}", SAMPLES).replace("{{REPO}}", REPO)
 (HERE / "index.html").write_text(page)
 print(f"wrote {HERE / 'index.html'} ({len(page)} bytes)")

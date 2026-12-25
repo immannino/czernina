@@ -17,6 +17,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: sh .github/scripts/setup-linux.sh
       - run: sh .github/scripts/test.sh

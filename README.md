@@ -5,7 +5,8 @@
 Named after the Polish duck blood soup.
 
 Early software for a pre-alpha language. Tested with **Blood 0.0.22** and **DuckDB 2.0.1** on
-Apple Silicon (macOS 15). Linux is configured but not tested.
+Apple Silicon (macOS 15) and in CI on
+Linux x86_64 and arm64.
 
 ## Install
 
@@ -17,7 +18,7 @@ Apple Silicon (macOS 15). Linux is configured but not tested.
      [DuckDB release](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) and copy
      `libduckdb.dylib` to `/usr/local/lib` and `duckdb.h` to `/usr/local/include`.
    - Linux: copy the same two files from the Linux archive to `/usr/local/lib` and
-     `/usr/local/include`.
+     `/usr/local/include`. Blood also needs Clang 16 or newer and `git`.
 
 2. Add the packages, `sql` first:
 
