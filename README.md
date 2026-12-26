@@ -23,7 +23,7 @@ Apple Silicon (macOS 15) and Linux x86_64 and arm64, all in CI. DuckDB 1.x does 
 
    ```sh
    blood pkg add sql --caps Clock
-   blood pkg add github:immannino/czernina@v0.4.0 --caps Clock --allow-ffi
+   blood pkg add github:immannino/czernina@v0.5.0 --caps Clock --allow-ffi
    ```
 
 `--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
@@ -80,6 +80,9 @@ let written = czernina.append("dishes", ["id", "name"], dishes.view_of(), |dish:
 
 It runs in its own transaction, so it fails with `sql.Error.Busy` while another is open. Inside a
 transaction, use `czernina.append_in(tx.id(), ...)`. The rows are encoded in memory before writing.
+
+For a table outside the default schema, use `czernina.append_schema("analytics", "events", ...)` or
+`append_schema_in`. A dot in a table name is part of the name, so `"analytics.events"` does not work.
 
 ## Large results
 
@@ -158,7 +161,8 @@ Reads, writes and `sql.tx` work on `remote.` tables. Keep in mind:
 `czernina.OpenWith(path, czernina.Options { query_timeout_ms: 5_000 })` interrupts a query or script
 that runs longer and fails it with `sql.Error.Timeout`. Inside a transaction, that ends the
 transaction. In `for_each`, the limit applies to each wait on DuckDB, not to the whole read or to
-your handler. `append` is not covered. `sql.tx_retry` retries a `Timeout`, so keep retried work safe
+your handler. An append is timed while its rows are written: encoding them and committing are not
+counted. `sql.tx_retry` retries a `Timeout`, so keep retried work safe
 to repeat.
 
 ## Error messages
