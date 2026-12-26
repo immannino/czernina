@@ -23,7 +23,7 @@ Apple Silicon (macOS 15) and Linux x86_64 and arm64, all in CI. DuckDB 1.x does 
 
    ```sh
    blood pkg add sql --caps Clock
-   blood pkg add github:immannino/czernina@v0.3.2 --caps Clock --allow-ffi
+   blood pkg add github:immannino/czernina@v0.4.0 --caps Clock --allow-ffi
    ```
 
 `--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
@@ -81,6 +81,32 @@ let written = czernina.append("dishes", ["id", "name"], dishes.view_of(), |dish:
 It runs in its own transaction, so it fails with `sql.Error.Busy` while another is open. Inside a
 transaction, use `czernina.append_in(tx.id(), ...)`. The rows are encoded in memory before writing.
 
+## Large results
+
+`sql.query_as` and friends load the whole result. To go through one row at a time, use
+`czernina.for_each`:
+
+```blood
+@derive(sql.Row, Copy)
+struct Reading { id: i64, celsius: f64 }
+
+let hot: u64 = 0
+let read = czernina.for_each("SELECT id, celsius FROM readings", [], |reading: Reading| {
+    if reading.celsius > 39.0 { hot = hot + 1 }
+})?
+```
+
+In [`examples/stream.blood`](examples/stream.blood), 5 million rows peaked at 57 MB, against
+1.4 GB loading them all (Apple Silicon, release build).
+
+- Only a `SELECT` can be read this way.
+- The read owns its connection until it ends: a statement on that database from inside the handler
+  fails with `sql.Error.Busy`. To write as you read, open the same file a second time.
+- A failure from the handler stops the read and is passed on.
+- Inside a transaction, use `czernina.for_each_in(tx.id(), ...)`.
+- DuckDB may still hold a lot of data itself for a query that sorts, joins or groups. Limit that
+  with the `memory_limit` option.
+
 ## Open options
 
 `czernina.OpenWith(path, czernina.Options { ... })` takes `read_only`, `memory_limit`, `threads` and
@@ -131,7 +157,8 @@ Reads, writes and `sql.tx` work on `remote.` tables. Keep in mind:
 
 `czernina.OpenWith(path, czernina.Options { query_timeout_ms: 5_000 })` interrupts a query or script
 that runs longer and fails it with `sql.Error.Timeout`. Inside a transaction, that ends the
-transaction. `append` is not covered. `sql.tx_retry` retries a `Timeout`, so keep retried work safe
+transaction. In `for_each`, the limit applies to each wait on DuckDB, not to the whole read or to
+your handler. `append` is not covered. `sql.tx_retry` retries a `Timeout`, so keep retried work safe
 to repeat.
 
 ## Error messages
@@ -175,7 +202,8 @@ A database that cannot be opened fails with `sql.Error.Connection`; `czernina.op
 - **One connection per database.** While a transaction is open, statements outside it fail with
   `sql.Error.Busy`.
 - **One statement per query.** Use `sql.exec_script` for several.
-- **Results are copied in full** into `sql.Rows`. There is no streaming or Arrow yet.
+- **`sql` queries copy the whole result** into `sql.Rows`. Use [`for_each`](#large-results) for
+  large ones. There is no Arrow yet.
 - **`sql.Error.Syntax { at }` is always `0`.** It also covers unknown tables and columns.
 
 ## Security

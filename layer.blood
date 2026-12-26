@@ -10,6 +10,17 @@ pub service Duckdb {
     /// Bulk append `values`, `columns.len()` to a row, with DuckDB's appender. Either every row
     /// is written or none is. Prefer `czernina.append`, which encodes rows for you.
     fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error }
+
+    /// Start a `SELECT` without loading its result, and return the cursor's number. Until it is
+    /// closed, other statements on this database fail with `sql.Error.Busy`. Prefer
+    /// `czernina.for_each`, which closes it for you.
+    fn cursor_open(tx: sql.TxScope, query: str, params: [sql.Val]) -> u64 fails { sql.Error }
+
+    /// The next rows of `cursor`. No rows means it is finished.
+    fn cursor_next(cursor: u64) -> sql.Rows fails { sql.Error }
+
+    /// Close `cursor`. Closing one that is not open does nothing.
+    fn cursor_close(cursor: u64)
 }
 
 /// Settings applied when `OpenWith` opens a database.
@@ -122,6 +133,9 @@ pub layer Memory: sql.Db, Duckdb needs { Sys } fails { sql.Error } {
     fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
     fn last_error() -> str { conn_last_error(conn) }
     fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, table, columns, values)? }
+    fn cursor_open(tx: sql.TxScope, query: str, params: [sql.Val]) -> u64 fails { sql.Error } { conn_cursor_open(conn, tx, query, params)? }
+    fn cursor_next(cursor: u64) -> sql.Rows fails { sql.Error } { conn_cursor_next(conn, cursor)? }
+    fn cursor_close(cursor: u64) { Sys.czk_cursor_close(conn.raw, cursor) }
 }
 
 /// A database file, created if missing, closed when the `provide` scope exits.
@@ -140,6 +154,9 @@ pub layer Open(path: str): sql.Db, Duckdb needs { Sys } fails { sql.Error } {
     fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
     fn last_error() -> str { conn_last_error(conn) }
     fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, table, columns, values)? }
+    fn cursor_open(tx: sql.TxScope, query: str, params: [sql.Val]) -> u64 fails { sql.Error } { conn_cursor_open(conn, tx, query, params)? }
+    fn cursor_next(cursor: u64) -> sql.Rows fails { sql.Error } { conn_cursor_next(conn, cursor)? }
+    fn cursor_close(cursor: u64) { Sys.czk_cursor_close(conn.raw, cursor) }
 }
 
 /// Like `Open`, with `Options`. `path` `""` is an in-memory database.
@@ -156,4 +173,7 @@ pub layer OpenWith(path: str, options: Options): sql.Db, Duckdb needs { Sys } fa
     fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
     fn last_error() -> str { conn_last_error(conn) }
     fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, table, columns, values)? }
+    fn cursor_open(tx: sql.TxScope, query: str, params: [sql.Val]) -> u64 fails { sql.Error } { conn_cursor_open(conn, tx, query, params)? }
+    fn cursor_next(cursor: u64) -> sql.Rows fails { sql.Error } { conn_cursor_next(conn, cursor)? }
+    fn cursor_close(cursor: u64) { Sys.czk_cursor_close(conn.raw, cursor) }
 }

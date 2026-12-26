@@ -72,12 +72,13 @@ priv fn read_cell(db: u64, call: u64, col: u64, name: str) -> sql.Val needs { Sy
     }
 }
 
-priv fn read_rows(db: u64, call: u64) -> sql.Rows needs { Sys } fails { sql.Error } {
+/// Read up to `limit` more rows.
+priv fn read_rows(db: u64, call: u64, limit: u64) -> sql.Rows needs { Sys } fails { sql.Error } {
     let ncols = Sys.czk_column_count(call)
     let columns: Vec<str> = []
     for c in 0..ncols { columns.push(column_name(call, c)?) }
     let items: Vec<sql.Record> = []
-    while Sys.czk_next_row(call) != 0 {
+    while items.len() < limit && Sys.czk_next_row(call) != 0 {
         let vals: Vec<sql.Val> = []
         for c in 0..ncols { vals.push(read_cell(db, call, c, columns[c])?) }
         items.push(sql.Record { vals })
@@ -130,8 +131,30 @@ priv fn conn_run(conn: Conn, tx: sql.TxScope, kind: sql.BatchKind, query: str, p
     check(call.raw)?
     match kind {
         .Exec => .Exec { changes: Sys.czk_changes(call.raw) },
-        .Query | .Returning => .Rows { rows: read_rows(conn.raw, call.raw)? },
+        .Query | .Returning => .Rows { rows: read_rows(conn.raw, call.raw, std.u64.MAX)? },
     }
+}
+
+priv fn conn_cursor_open(conn: Conn, tx: sql.TxScope, query: str, params: [sql.Val]) -> u64 needs { Sys } fails { sql.Error } {
+    let id = scope_id(tx)?
+    let call = Call { raw: Sys.czk_prepare(conn.raw, id, query) }
+    defer call_free(move call)
+    check(call.raw)?
+    bind(conn.raw, call.raw, params)?
+    let cursor = Sys.czk_cursor_open(call.raw, id)
+    check(call.raw)?
+    cursor
+}
+
+/// The next rows of an open cursor. No rows means it is finished.
+priv fn conn_cursor_next(conn: Conn, cursor: u64) -> sql.Rows needs { Sys } fails { sql.Error } {
+    let call = Sys.czk_cursor(conn.raw, cursor)
+    if call == 0 {
+        Sys.czk_note(conn.raw, "that streaming read is not open")
+        fail sql.Error.Usage
+    }
+    check(call)?
+    read_rows(conn.raw, call, 1024)?
 }
 
 priv fn append_value(db: u64, call: u64, value: sql.Val) needs { Sys } fails { sql.Error } {

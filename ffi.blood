@@ -21,6 +21,10 @@ pub shareable extern service Sys {
     priv fn czk_bind_blob(call: u64, i: u64, v: [u8]) = "czk_bind_blob";
     priv fn czk_execute(call: u64, tx: u64) = "czk_execute";
 
+    priv fn czk_cursor_open(call: u64, tx: u64) -> u64 = "czk_cursor_open";
+    priv fn czk_cursor(db: u64, cursor: u64) -> u64 = "czk_cursor";
+    priv fn czk_cursor_close(db: u64, cursor: u64) = "czk_cursor_close";
+
     priv fn czk_script(db: u64, sql: [u8]) -> u64 = "czk_script";
     priv fn czk_begin(db: u64, read_only: i64) -> u64 = "czk_begin";
     priv fn czk_finish(db: u64, tx: u64, commit: i64) -> u64 = "czk_finish";

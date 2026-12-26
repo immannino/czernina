@@ -1,0 +1,50 @@
+/// Reading a result too large to hold in memory, a row at a time.
+namespace czernina
+
+/// Run the `SELECT` in `query` and call `handle` with each row, decoded into `T`, holding only a
+/// batch of rows at once. Returns the number of rows handled.
+///
+/// The read owns the connection until it ends: a statement on this database from `handle`
+/// fails with `sql.Error.Busy`. A failure from `handle` stops the read and is passed on.
+@inline
+pub fn for_each<T: sql.Row>(
+    query: str,
+    params: [sql.Val],
+    handle: |T| -> () from { handle } fails E,
+) -> u64 needs { Duckdb } fails { sql.Error, E } {
+    let cursor = Duckdb.cursor_open(.Auto, query, params)?
+    defer Duckdb.cursor_close(cursor)
+    each_row<T>(cursor, handle)?
+}
+
+/// Like `for_each`, inside the open transaction `tx_id` (`tx.id()` in `sql.tx`).
+@inline
+pub fn for_each_in<T: sql.Row>(
+    tx_id: u64,
+    query: str,
+    params: [sql.Val],
+    handle: |T| -> () from { handle } fails E,
+) -> u64 needs { Duckdb } fails { sql.Error, E } {
+    let cursor = Duckdb.cursor_open(.In(tx_id), query, params)?
+    defer Duckdb.cursor_close(cursor)
+    each_row<T>(cursor, handle)?
+}
+
+@inline
+priv fn each_row<T: sql.Row>(
+    cursor: u64,
+    handle: |T| -> () from { handle } fails E,
+) -> u64 needs { Duckdb } fails { sql.Error, E } {
+    let wanted: Vec<str> = T.columns()
+    let count: u64 = 0
+    loop {
+        let rows = Duckdb.cursor_next(cursor)?
+        if rows.items.len() == 0 { break }
+        let map: Vec<u32> = sql.resolve_columns(wanted.view_of(), rows.columns.view_of())?
+        for i in 0..rows.items.len() {
+            handle(T.from_indexed(rows.items[i], map.view_of())?)?
+            count = count + 1
+        }
+    }
+    count
+}

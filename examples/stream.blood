@@ -1,0 +1,28 @@
+/// Read a result too large to want in memory, a row at a time. Run with `blood run stream.main`.
+namespace stream
+
+@derive(sql.Row, Copy)
+struct Reading {
+    id: i64,
+    celsius: f64,
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { czernina.Sys, czernina.Memory } {
+            let hot: u64 = 0
+            let readings = czernina.for_each(
+                "SELECT i AS id, (i % 400) / 10.0 AS celsius FROM range(5000000) t(i)",
+                [],
+                |reading: Reading| { if reading.celsius > 39.0 { hot = hot + 1 } },
+            )?
+            std.sys.Stdio.write_out("$hot of $readings readings were over 39 degrees\n")?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("stream: failed")
+            1
+        }
+    }
+}
