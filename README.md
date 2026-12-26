@@ -23,7 +23,7 @@ Apple Silicon (macOS 15) and in CI on Linux x86_64 and arm64. DuckDB 1.x does no
 
    ```sh
    blood pkg add sql --caps Clock
-   blood pkg add github:immannino/czernina@v0.3.0 --caps Clock --allow-ffi
+   blood pkg add github:immannino/czernina@v0.3.1 --caps Clock --allow-ffi
    ```
 
 `--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
@@ -84,9 +84,36 @@ transaction, use `czernina.append_in(tx.id(), ...)`. The rows are encoded in mem
 ## Open options
 
 `czernina.OpenWith(path, czernina.Options { ... })` takes `read_only`, `memory_limit`, `threads` and
-`external_access`. A `path` of `""` is an in-memory database.
+`external_access` and `query_timeout_ms`. A `path` of `""` is an in-memory database.
 
 See [`examples/`](examples/README.md) for CSV and Parquet, migrations and transactions, and error handling.
+
+## Concurrency
+
+Blood does not let a `sql.Db` cross threads, so give each worker its own `Open` of the same file.
+They share one DuckDB instance, each with its own connection. Keep one `Open` alive for the life of
+the program so the instance is not reopened for every worker.
+
+```blood
+priv fn record(path: str, id: i64) needs { czernina.Sys } fails { sql.Error } {
+    provide { czernina.Open(path) } {
+        let _ = sql.tx_retry(100, |mut tx: sql.Tx| -> Result<i64, sql.Error> {
+            try { tx.exec(sql"UPDATE counters SET n = n + 1 WHERE id = $id")? }
+        })?
+    }
+}
+```
+
+When two workers write the same row, one fails with `sql.Error.Busy` and can run again.
+`sql.tx_retry` does that with no delay, so be generous: with eight workers updating one row, 3 or 10
+attempts lost updates in our tests and 100 did not. Workers each using `Memory` share nothing.
+
+## Query timeouts
+
+`czernina.OpenWith(path, czernina.Options { query_timeout_ms: 5_000 })` interrupts a query or script
+that runs longer and fails it with `sql.Error.Timeout`. Inside a transaction, that ends the
+transaction. `append` is not covered. `sql.tx_retry` retries a `Timeout`, so keep retried work safe
+to repeat.
 
 ## Error messages
 
@@ -100,7 +127,7 @@ if found.is_err() {
 }
 ```
 
-A database that cannot be opened fails with `sql.Error.Connection` and no message.
+A database that cannot be opened fails with `sql.Error.Connection`; `czernina.open_error()` says why.
 
 ## Types
 
@@ -123,8 +150,7 @@ A database that cannot be opened fails with `sql.Error.Connection` and no messag
   and fails with `sql.Error.Transaction`.
 - **A failed statement ends the transaction.** `commit` then rolls back and fails with
   `sql.Error.Transaction`, so a successful commit means the data was written.
-- **One thread per database.** Blood does not let a Czernina database cross threads. Opening the
-  same file again in one process shares one DuckDB instance.
+- **One thread per database.** See [Concurrency](#concurrency).
 - **No nested transactions.** DuckDB has no savepoints, so nesting fails with `sql.Error.Usage`.
   `sql.InTx` still works for running `needs { sql.Db }` functions inside one transaction.
 - **One connection per database.** While a transaction is open, statements outside it fail with

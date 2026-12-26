@@ -3,7 +3,9 @@ namespace czernina
 
 /// The shim's C functions. Every operation is private: the layers in this package are the only way in.
 pub shareable extern service Sys {
-    priv fn czk_open(path: [u8], settings: [u8]) -> u64 = "czk_open";
+    priv fn czk_open(path: [u8], settings: [u8], timeout_ms: u64) -> u64 = "czk_open";
+    priv fn czk_open_error_len() -> std.ffi.CSize = "czk_open_error_len";
+    priv fn czk_open_error_copy(mut out: [u8]) -> std.ffi.CSize = "czk_open_error_copy";
     priv fn czk_close(db: u64) = "czk_close";
     priv fn czk_last_error_len(db: u64) -> std.ffi.CSize = "czk_last_error_len";
     priv fn czk_last_error_copy(db: u64, mut out: [u8]) -> std.ffi.CSize = "czk_last_error_copy";
@@ -59,8 +61,8 @@ priv linear struct Call {
     priv raw: u64,
 }
 
-priv fn conn_open(path: str, settings: [u8]) -> Conn needs { Sys } fails { sql.Error } {
-    let raw = Sys.czk_open(path, settings)
+priv fn conn_open(path: str, settings: [u8], timeout_ms: u64) -> Conn needs { Sys } fails { sql.Error } {
+    let raw = Sys.czk_open(path, settings, timeout_ms)
     if raw == 0 { fail sql.Error.Connection }
     Conn { raw }
 }

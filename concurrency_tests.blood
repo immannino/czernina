@@ -1,0 +1,94 @@
+/// Workers on their own threads, each with its own `Open` of one file.
+namespace czernina
+
+/// Add one to the counter, retrying as `sql.tx_retry` would. Returns the last error.
+priv fn bump(path: str) -> Option<sql.Error> needs { Sys } {
+    let done: Result<(), sql.Error> = try {
+        provide { Open(path) } {
+            let _ = sql.tx_retry(10_000, |mut tx: sql.Tx| -> Result<i64, sql.Error> {
+                try { tx.exec(sql"UPDATE counter SET n = n + 1")? }
+            })?
+        }
+    }
+    failure(move done)
+}
+
+priv fn hammer(path: str) -> (u64, i64) needs { Sys, std.tasks.Tasks } fails { sql.Error } {
+    provide { Open(path) } {
+        sql.exec_script("CREATE TABLE counter(n BIGINT); INSERT INTO counter VALUES (0)")?
+        let results = std.tasks.for_n_bounded(200, 8, |_i: u64| -> Option<sql.Error> { bump(path) })
+        let failed: u64 = 0
+        for i in 0..results.len() {
+            if results[i] != .None {
+                if failed == 0 { dbg(results[i]) }
+                failed += 1
+            }
+        }
+        dbg(failed)
+        (failed, sql.scalar<i64>("SELECT n FROM counter", [])?)
+    }
+}
+
+test "threads sharing one file lose no updates" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("czernina")?
+        let path = std.path.join(dir.path(), "busy.duckdb")
+        let found: Result<(u64, i64), sql.Error> = try {
+            provide { std.tasks.Tasks = std.tasks.PoolTasks, Sys } { hammer(path)? }
+        }
+        std.r#test.TempDir.close(move dir)?
+        let (failed, total) = found.ok() ?? (999, -1)
+        assert failed == 0
+        assert total == 200
+    }
+}
+
+/// Open, write, and close, with nothing else keeping the file open.
+priv fn write_once(path: str, i: u64) -> Option<sql.Error> needs { Sys } {
+    let done: Result<(), sql.Error> = try {
+        provide { Open(path) } {
+            let first = i.to_i64() * 100
+            let rows: Vec<i64> = []
+            for k in 0i64..50i64 { rows.push(first + k) }
+            if i % 2 == 0 {
+                let _ = append("p", ["x"], rows.view_of(), |x: i64, mut out: Vec<sql.Val>| {
+                    out.push(sql.int(x))
+                })?
+            } else {
+                let _ = sql.exec("INSERT INTO p SELECT range FROM range(?, ?)", [sql.int(first), sql.int(first + 50)])?
+            }
+        }
+    }
+    failure(move done)
+}
+
+priv fn churn(path: str) -> (u64, i64) needs { Sys, std.tasks.Tasks } fails { sql.Error } {
+    provide { Open(path) } {
+        sql.exec_script("CREATE TABLE p(x BIGINT PRIMARY KEY)")?
+    }
+    let results = std.tasks.for_n_bounded(200, 8, |i: u64| -> Option<sql.Error> { write_once(path, i) })
+    let failed: u64 = 0
+    for i in 0..results.len() {
+        if results[i] != .None {
+            if failed == 0 { dbg(results[i]) }
+            failed += 1
+        }
+    }
+    provide { Open(path) } {
+        (failed, sql.scalar<i64>("SELECT count(*) FROM p", [])?)
+    }
+}
+
+test "threads opening, appending and closing one file lose nothing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("czernina")?
+        let path = std.path.join(dir.path(), "churn.duckdb")
+        let found: Result<(u64, i64), sql.Error> = try {
+            provide { std.tasks.Tasks = std.tasks.PoolTasks, Sys } { churn(path)? }
+        }
+        std.r#test.TempDir.close(move dir)?
+        let (failed, total) = found.ok() ?? (999, -1)
+        assert failed == 0
+        assert total == 10_000
+    }
+}

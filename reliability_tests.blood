@@ -1,0 +1,43 @@
+/// Failing and runaway work must end, say why, and leave the database usable.
+namespace czernina
+
+priv fn open_failure(path: str, options: Options) -> str needs { Sys } {
+    let opened: Result<(), sql.Error> = try {
+        provide { OpenWith(path, options) } {}
+    }
+    if opened.is_ok() { return "opened" }
+    open_error()
+}
+
+test "a failed open says why" {
+    provide { Sys } {
+        assert open_failure("/no/such/directory/x.duckdb", Options {}).contains("/no/such/directory")
+        assert open_failure("", Options { memory_limit: "lots" }).contains("memory")
+        assert open_failure("", Options {}) == "opened"
+        assert open_error() == ""
+    }
+}
+
+priv const ENDLESS: str = "SELECT count(*) FROM range(100000000000) t(a) WHERE a % 7 = 3"
+
+test "a query over its timeout is interrupted and the database stays usable" {
+    provide { Sys, OpenWith("", Options { query_timeout_ms: 200 }) } {
+        for _ in 0..3 {
+            assert failure(try sql.scalar<i64>(ENDLESS, [])) == .Some(sql.Error.Timeout)
+            assert sql.scalar<i64>("SELECT 1", [])? == 1
+        }
+        assert failure(try sql.exec_script("SELECT 1; $ENDLESS; SELECT 2")) == .Some(sql.Error.Timeout)
+        assert sql.scalar<i64>("SELECT 1", [])? == 1
+    }
+}
+
+test "a timeout inside a transaction rolls it back" {
+    provide { Sys, OpenWith("", Options { query_timeout_ms: 200 }) } {
+        sql.exec_script("CREATE TABLE p(x BIGINT)")?
+        let id = sql.Db.begin(.Deferred)?
+        let _ = sql.Db.run(.In(id), .Exec, "INSERT INTO p VALUES (1)", [], 0)?
+        assert failure(try sql.Db.run(.In(id), .Query, ENDLESS, [], 0)) == .Some(sql.Error.Timeout)
+        assert failure(try sql.Db.commit(id)) == .Some(sql.Error.Transaction)
+        assert sql.scalar<i64>("SELECT count(*) FROM p", [])? == 0
+    }
+}

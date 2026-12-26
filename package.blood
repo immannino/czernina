@@ -1,10 +1,10 @@
 /// DuckDB for Blood: a `sql.Db` adapter over the system `libduckdb` (`namespace czernina`).
 Package {
     name: "czernina"
-    version: "0.3.0"
+    version: "0.3.1"
     src: "."
     caps: [.Clock]
-    test_caps: [.Env, .Fs]
+    test_caps: [.Env, .Fs, .Scheduler]
     deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
     ffi: Ffi {
         symbols: ["czk_*"]

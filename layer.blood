@@ -22,11 +22,27 @@ pub struct Options {
     pub threads: u64 = 0,
     /// `false` stops SQL from reading or writing other files and from reaching the network.
     pub external_access: bool = true,
+    /// Interrupt a `run` or `exec_script` that takes longer, failing with `sql.Error.Timeout`.
+    /// `0` means no limit. Does not cover `append`.
+    pub query_timeout_ms: u64 = 0,
+}
+
+/// Why the last `Open`, `OpenWith` or `Memory` on this thread failed, or `""`. A layer that fails
+/// to open provides no `Duckdb` to ask.
+pub fn open_error() -> str needs { Sys } {
+    let len = Sys.czk_open_error_len().to_u64()
+    let out = zeroed(len)
+    let n = Sys.czk_open_error_copy(mut out.slice_mut(0, len)).to_u64()
+    try {
+        std.bytes.to_str(out.view_of()[0..n])?
+    } catch {
+        std.Malformed { .. } => "DuckDB error message was not valid UTF-8",
+    }
 }
 
 priv fn conn_open_with(path: str, options: Options) -> Conn needs { Sys } fails { sql.Error } {
     let wanted = settings(options)?
-    conn_open(path, wanted.view_of())?
+    conn_open(path, wanted.view_of(), options.query_timeout_ms)?
 }
 
 priv fn setting(mut out: std.bytes.Bytes, name: str, value: str) {
@@ -94,7 +110,7 @@ pub fn append_in<R>(
 
 /// A fresh in-memory database, closed when the `provide` scope exits.
 pub layer Memory: sql.Db, Duckdb needs { Sys } fails { sql.Error } {
-    let conn: Conn = conn_open("", "")?
+    let conn: Conn = conn_open("", "", 0)?
     defer conn_close(move conn)
 
     fn dialect() -> sql.Dialect { .Duckdb }
@@ -112,7 +128,7 @@ pub layer Memory: sql.Db, Duckdb needs { Sys } fails { sql.Error } {
 ///
 /// DuckDB does its own file access, so Blood's `.Fs` capability does not restrict it.
 pub layer Open(path: str): sql.Db, Duckdb needs { Sys } fails { sql.Error } {
-    let conn: Conn = conn_open(path, "")?
+    let conn: Conn = conn_open(path, "", 0)?
     defer conn_close(move conn)
 
     fn dialect() -> sql.Dialect { .Duckdb }
