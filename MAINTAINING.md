@@ -7,7 +7,7 @@ How to follow Blood and DuckDB releases, and what must be true before a release.
 - **Blood:** one version, the pin in `workspace.blood`. Blood makes no compatibility promise before
   1.0, so upgrade to each release rather than skipping several.
 - **DuckDB:** the latest 2.0.x. The C shim does not compile against 1.5.6 or older.
-- **Platforms:** macOS on Apple Silicon (tested by hand) and Linux x86_64 and arm64 (CI).
+- **Platforms:** macOS on Apple Silicon and Linux x86_64 and arm64, all in CI.
 
 | Czernina | Blood | DuckDB |
 |---|---|---|
@@ -32,7 +32,7 @@ Never move or delete a published tag: lock files record the commit behind it.
 | What | Source of truth | Also written in |
 |---|---|---|
 | Blood | `workspace.blood` | `package.lock`, `README.md`, `site/template.html` |
-| DuckDB | `.github/scripts/setup-linux.sh` (with two checksums) | `README.md`, `site/template.html` |
+| DuckDB | `.github/scripts/setup.sh` (with three checksums) | `README.md`, `site/template.html` |
 | Czernina | `version` in `package.blood` and the Git tag | `README.md`, `site/build.py` |
 
 `sh .github/scripts/check-versions.sh` fails when these disagree, and CI runs it.
@@ -62,7 +62,7 @@ workflows off after 60 days without repository activity; turn it back on from th
 1. Read the [release notes](https://github.com/duckdb/duckdb/releases). Look for C API
    deprecations and new column types: a new type needs a case in `czk_cell`
    (`c/czernina.c`) or it fails with `Decode`.
-2. In `setup-linux.sh`, change `DUCKDB_VERSION` and both checksums. Copy them from
+2. In `setup.sh`, change `DUCKDB_VERSION` and all three checksums. Copy them from
    `gh release view vX.Y.Z -R duckdb/duckdb --json assets`.
 3. Install the same version locally (see the README) and run the tests.
 4. Errors are partly classified by message text (`kind_from_message`). The error tests must pass;
@@ -72,7 +72,6 @@ workflows off after 60 days without repository activity; turn it back on from th
 ## Release checklist
 
 - [ ] CI is green on `main`.
-- [ ] Tests, ASan and UBSan pass on macOS too.
 - [ ] `version` in `package.blood`, install commands in `README.md` and `site/build.py`, and the
       compatibility table all name the new version. Run `python3 site/build.py`.
 - [ ] `git tag vX.Y.Z && git push origin vX.Y.Z`, then a GitHub release that states the Blood and
@@ -98,4 +97,3 @@ workflows off after 60 days without repository activity; turn it back on from th
 
 - The site shows DuckDB's logo without the written approval their
   [trademark guidelines](https://duckdb.org/trademark_guidelines) require.
-- macOS is not in CI.

@@ -15,16 +15,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sh .github/scripts/check-versions.sh
 
-  linux:
+  test:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: sh .github/scripts/setup-linux.sh
+      - run: sh .github/scripts/setup.sh
       - run: sh .github/scripts/test.sh
       # Apart from test.sh because DuckDB downloads its Quack extension here.
       - name: Quack client and server
@@ -32,9 +32,18 @@ jobs:
           export PATH="$HOME/.blood/bin:$PATH"
           cd examples && blood run quack.main
       - name: Sanitizers
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev"
           export PATH="$HOME/.blood/bin:$PATH"
           blood test --asan
           blood test --ubsan
+      # ThreadSanitizer runs only here: on Linux it reports races inside the prebuilt libduckdb.
+      - name: Sanitizers (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood test --asan
+          blood test --ubsan
+          blood test --tsan
