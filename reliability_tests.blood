@@ -41,3 +41,38 @@ test "a timeout inside a transaction rolls it back" {
         assert sql.scalar<i64>("SELECT count(*) FROM p", [])? == 0
     }
 }
+
+priv fn add_numbers(rows: [i64]) -> u64 needs { Duckdb } fails { sql.Error } {
+    append("big", ["id"], rows, |id: i64, mut out: Vec<sql.Val>| { out.push(sql.int(id)) })?
+}
+
+test "an append over the query timeout fails and writes nothing" {
+    provide { Sys, OpenWith("", Options { query_timeout_ms: 50 }) } {
+        sql.exec_script("CREATE TABLE big(id BIGINT PRIMARY KEY)")?
+        let rows = numbers(3_000_000)
+        let outcome: Result<u64, sql.Error> = try add_numbers(rows.view_of())
+        assert outcome is .Err(.Timeout)
+        assert sql.scalar<i64>("SELECT count(*) FROM big", [])? == 0
+        // A small one still fits, so the deadline does not carry over.
+        assert add_numbers(numbers(10).view_of())? == 10
+        assert sql.scalar<i64>("SELECT count(*) FROM big", [])? == 10
+    }
+}
+
+test "an append that times out inside a transaction stops it committing" {
+    provide { Sys, OpenWith("", Options { query_timeout_ms: 50 }) } {
+        sql.exec_script("CREATE TABLE big(id BIGINT PRIMARY KEY)")?
+        let rows = numbers(3_000_000)
+        let outcome: Result<(), sql.Error> = try {
+            sql.tx(|mut tx: sql.Tx| {
+                let _ = tx.exec(sql"INSERT INTO big VALUES (-1)")?
+                let stopped: Result<u64, sql.Error> = try {
+                    append_in(tx.id(), "big", ["id"], rows.view_of(), |id: i64, mut out: Vec<sql.Val>| { out.push(sql.int(id)) })?
+                }
+                assert stopped is .Err(.Timeout)
+            })?
+        }
+        assert outcome.is_err()
+        assert sql.scalar<i64>("SELECT count(*) FROM big", [])? == 0
+    }
+}

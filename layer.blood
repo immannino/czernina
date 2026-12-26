@@ -11,6 +11,9 @@ pub service Duckdb {
     /// is written or none is. Prefer `czernina.append`, which encodes rows for you.
     fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error }
 
+    /// `append`, to a table in `schema`.
+    fn append_schema(tx: sql.TxScope, schema: str, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error }
+
     /// Start a `SELECT` without loading its result, and return the cursor's number. Until it is
     /// closed, other statements on this database fail with `sql.Error.Busy`. Prefer
     /// `czernina.for_each`, which closes it for you.
@@ -34,7 +37,8 @@ pub struct Options {
     /// `false` stops SQL from reading or writing other files and from reaching the network.
     pub external_access: bool = true,
     /// Interrupt a `run` or `exec_script` that takes longer, failing with `sql.Error.Timeout`.
-    /// `0` means no limit. Does not cover `append`.
+    /// `0` means no limit. An append is timed from its first row
+    /// to its last, not including encoding or the commit.
     pub query_timeout_ms: u64 = 0,
 }
 
@@ -92,12 +96,7 @@ pub fn append<R>(
     rows: [R],
     encode: |R, mut Vec<sql.Val>| -> () from { encode } fails E,
 ) -> u64 needs { Duckdb } fails { sql.Error, E } {
-    let values: Vec<sql.Val> = []
-    for i in 0..rows.len() {
-        let before = values.len()
-        encode(rows[i], mut values)?
-        if values.len() - before != columns.len() { fail sql.Error.Usage }
-    }
+    let values = encode_rows(columns.len(), rows, encode)?
     Duckdb.append(.Auto, table, columns, values.view_of())?
 }
 
@@ -110,13 +109,51 @@ pub fn append_in<R>(
     rows: [R],
     encode: |R, mut Vec<sql.Val>| -> () from { encode } fails E,
 ) -> u64 needs { Duckdb } fails { sql.Error, E } {
+    let values = encode_rows(columns.len(), rows, encode)?
+    Duckdb.append(.In(tx_id), table, columns, values.view_of())?
+}
+
+/// Like `append`, to a table in `schema`. A dot in `table` is part of its name.
+@inline
+pub fn append_schema<R>(
+    schema: str,
+    table: str,
+    columns: [str],
+    rows: [R],
+    encode: |R, mut Vec<sql.Val>| -> () from { encode } fails E,
+) -> u64 needs { Duckdb } fails { sql.Error, E } {
+    let values = encode_rows(columns.len(), rows, encode)?
+    Duckdb.append_schema(.Auto, schema, table, columns, values.view_of())?
+}
+
+/// Like `append_schema`, inside the open transaction `tx_id`.
+@inline
+pub fn append_schema_in<R>(
+    tx_id: u64,
+    schema: str,
+    table: str,
+    columns: [str],
+    rows: [R],
+    encode: |R, mut Vec<sql.Val>| -> () from { encode } fails E,
+) -> u64 needs { Duckdb } fails { sql.Error, E } {
+    let values = encode_rows(columns.len(), rows, encode)?
+    Duckdb.append_schema(.In(tx_id), schema, table, columns, values.view_of())?
+}
+
+/// Every row's values, one after another. Each row must give `width` of them.
+@inline
+priv fn encode_rows<R>(
+    width: u64,
+    rows: [R],
+    encode: |R, mut Vec<sql.Val>| -> () from { encode } fails E,
+) -> Vec<sql.Val> fails { sql.Error, E } {
     let values: Vec<sql.Val> = []
     for i in 0..rows.len() {
         let before = values.len()
         encode(rows[i], mut values)?
-        if values.len() - before != columns.len() { fail sql.Error.Usage }
+        if values.len() - before != width { fail sql.Error.Usage }
     }
-    Duckdb.append(.In(tx_id), table, columns, values.view_of())?
+    values
 }
 
 /// A fresh in-memory database, closed when the `provide` scope exits.
@@ -132,7 +169,8 @@ pub layer Memory: sql.Db, Duckdb needs { Sys } fails { sql.Error } {
     fn rollback(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, false)? }
     fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
     fn last_error() -> str { conn_last_error(conn) }
-    fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, table, columns, values)? }
+    fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, "", table, columns, values)? }
+    fn append_schema(tx: sql.TxScope, schema: str, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append_schema(conn, tx, schema, table, columns, values)? }
     fn cursor_open(tx: sql.TxScope, query: str, params: [sql.Val]) -> u64 fails { sql.Error } { conn_cursor_open(conn, tx, query, params)? }
     fn cursor_next(cursor: u64) -> sql.Rows fails { sql.Error } { conn_cursor_next(conn, cursor)? }
     fn cursor_close(cursor: u64) { Sys.czk_cursor_close(conn.raw, cursor) }
@@ -153,7 +191,8 @@ pub layer Open(path: str): sql.Db, Duckdb needs { Sys } fails { sql.Error } {
     fn rollback(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, false)? }
     fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
     fn last_error() -> str { conn_last_error(conn) }
-    fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, table, columns, values)? }
+    fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, "", table, columns, values)? }
+    fn append_schema(tx: sql.TxScope, schema: str, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append_schema(conn, tx, schema, table, columns, values)? }
     fn cursor_open(tx: sql.TxScope, query: str, params: [sql.Val]) -> u64 fails { sql.Error } { conn_cursor_open(conn, tx, query, params)? }
     fn cursor_next(cursor: u64) -> sql.Rows fails { sql.Error } { conn_cursor_next(conn, cursor)? }
     fn cursor_close(cursor: u64) { Sys.czk_cursor_close(conn.raw, cursor) }
@@ -172,7 +211,8 @@ pub layer OpenWith(path: str, options: Options): sql.Db, Duckdb needs { Sys } fa
     fn rollback(tx_id: u64) fails { sql.Error } { conn_finish(conn, tx_id, false)? }
     fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { conn_refuse_savepoint(conn)? }
     fn last_error() -> str { conn_last_error(conn) }
-    fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, table, columns, values)? }
+    fn append(tx: sql.TxScope, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append(conn, tx, "", table, columns, values)? }
+    fn append_schema(tx: sql.TxScope, schema: str, table: str, columns: [str], values: [sql.Val]) -> u64 fails { sql.Error } { conn_append_schema(conn, tx, schema, table, columns, values)? }
     fn cursor_open(tx: sql.TxScope, query: str, params: [sql.Val]) -> u64 fails { sql.Error } { conn_cursor_open(conn, tx, query, params)? }
     fn cursor_next(cursor: u64) -> sql.Rows fails { sql.Error } { conn_cursor_next(conn, cursor)? }
     fn cursor_close(cursor: u64) { Sys.czk_cursor_close(conn.raw, cursor) }

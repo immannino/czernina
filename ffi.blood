@@ -30,7 +30,7 @@ pub shareable extern service Sys {
     priv fn czk_finish(db: u64, tx: u64, commit: i64) -> u64 = "czk_finish";
     priv fn czk_tx_id(call: u64) -> u64 = "czk_tx_id";
 
-    priv fn czk_appender(db: u64, tx: u64, table: [u8]) -> u64 = "czk_appender";
+    priv fn czk_appender(db: u64, tx: u64, schema: [u8], table: [u8]) -> u64 = "czk_appender";
     priv fn czk_append_column(call: u64, name: [u8]) = "czk_append_column";
     priv fn czk_append_null(call: u64) = "czk_append_null";
     priv fn czk_append_bool(call: u64, v: i64) = "czk_append_bool";

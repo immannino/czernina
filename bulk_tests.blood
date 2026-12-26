@@ -115,3 +115,37 @@ test "OpenWith read_only reads a file and refuses writes" {
         assert (found.ok() ?? 1) == 0
     }
 }
+
+test "append_schema writes to a table in another schema, alone or in a transaction" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE SCHEMA kitchen; CREATE TABLE kitchen.dishes(id BIGINT PRIMARY KEY, name VARCHAR); CREATE TABLE \"kitchen.dishes\"(id BIGINT)")?
+        let written = append_schema("kitchen", "dishes", ["id", "name"], dishes(3).view_of(), |dish: Dish, mut out: Vec<sql.Val>| {
+            out.push(sql.int(dish.id))
+            out.push(sql.text(dish.name))
+        })?
+        assert written == 3
+        sql.tx(|mut tx: sql.Tx| {
+            let _ = append_schema_in(tx.id(), "kitchen", "dishes", ["id"], [3i64, 4], |id: i64, mut out: Vec<sql.Val>| { out.push(sql.int(id)) })?
+        })?
+        assert sql.scalar<i64>("SELECT count(*) FROM kitchen.dishes", [])? == 5
+
+        // A dot in the table argument is part of the name, not a schema.
+        assert append("kitchen.dishes", ["id"], [1i64], |id: i64, mut out: Vec<sql.Val>| { out.push(sql.int(id)) })? == 1
+        assert sql.scalar<i64>("SELECT count(*) FROM kitchen.dishes", [])? == 5
+    }
+}
+
+test "append_schema refuses an empty or unknown schema" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(id BIGINT)")?
+        let empty: Result<u64, sql.Error> = try {
+            append_schema("", "t", ["id"], [1i64], |id: i64, mut out: Vec<sql.Val>| { out.push(sql.int(id)) })?
+        }
+        assert empty is .Err(.Usage)
+        let unknown: Result<u64, sql.Error> = try {
+            append_schema("nope", "t", ["id"], [1i64], |id: i64, mut out: Vec<sql.Val>| { out.push(sql.int(id)) })?
+        }
+        assert unknown.is_err()
+        assert sql.scalar<i64>("SELECT count(*) FROM t", [])? == 0
+    }
+}

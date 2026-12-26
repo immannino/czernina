@@ -11,6 +11,7 @@ How to follow Blood and DuckDB releases, and what must be true before a release.
 
 | Czernina | Blood | DuckDB |
 |---|---|---|
+| 0.5.0 | 0.0.24 | 2.0.1 |
 | 0.4.0 | 0.0.24 | 2.0.1 |
 | 0.3.2 | 0.0.24 | 2.0.1 |
 | 0.3.1 | 0.0.24; 0.0.23; 0.0.22 (consumer smoke test) | 2.0.1 |

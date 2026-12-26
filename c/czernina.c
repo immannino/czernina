@@ -45,7 +45,8 @@ typedef struct {
     pthread_mutex_t watch;
     pthread_cond_t wake;
     struct timespec deadline;
-    int running;          /* a statement is executing and has a deadline */
+    int running;          /* a statement or an append is executing and has a deadline */
+    int expired;          /* that deadline has passed */
     int closing;
 } czk_db;
 
@@ -67,6 +68,7 @@ struct czk_call {
     idx_t appended;           /* rows ended on `appender` */
     uint64_t append_tx;       /* transaction `appender` writes into */
     int finished;             /* `appender` closed without error */
+    int timed;                /* the query timeout is running for `appender` */
     /* current cell */
     int64_t cell_int;
     double cell_real;
@@ -197,6 +199,7 @@ static void *watch_queries(void *arg) {
         } else if (passed(&db->deadline)) {
             /* Interrupt under `watch`, so that it cannot land on a later statement. Repeat,
              * because a script resets the flag as it starts each statement. */
+            db->expired = 1;
             duckdb_interrupt(db->con);
             clock_gettime(CLOCK_MONOTONIC, &db->deadline);
             db->deadline.tv_nsec += 10000000L;
@@ -226,6 +229,7 @@ static void set_running(czk_db *db, int running) {
     pthread_mutex_lock(&db->watch);
     db->running = running;
     if (running) {
+        db->expired = 0;
         clock_gettime(CLOCK_MONOTONIC, &db->deadline);
         db->deadline.tv_sec += (time_t)(db->timeout_ms / 1000);
         db->deadline.tv_nsec += (long)(db->timeout_ms % 1000) * 1000000L;
@@ -670,15 +674,33 @@ static void fail_appender(czk_call *c) {
     duckdb_destroy_error_data(&data);
 }
 
-/* Appending is only allowed inside the open transaction, so that a failure can undo it. */
-uint64_t czk_appender(uint64_t h, uint64_t tx, const uint8_t *table, size_t len) {
+/* The watchdog only helps while DuckDB is working, so rows buffered between flushes are
+ * checked against the deadline here. */
+static void check_deadline(czk_call *c) {
+    if (!c->timed || c->err_kind != CZK_OK) return;
+    pthread_mutex_lock(&c->db->watch);
+    int expired = c->db->expired;
+    pthread_mutex_unlock(&c->db->watch);
+    if (expired) fail(c, CZK_TIMEOUT, "the append took longer than the query timeout");
+}
+
+static void stop_timing(czk_call *c) {
+    if (c->timed) set_running(c->db, 0);
+    c->timed = 0;
+}
+
+/* Appending is only allowed inside the open transaction, so that a failure can undo it.
+ * An empty `schema` means the default one. */
+uint64_t czk_appender(uint64_t h, uint64_t tx, const uint8_t *schema, size_t schema_len,
+                      const uint8_t *table, size_t len) {
     czk_call *c = new_call(DB(h));
     char *name = copy_str(table, len);
+    char *space = copy_str(schema, schema_len);
     const char *message = NULL;
-    if (!name) {
+    if (!name || !space) {
         fail(c, CZK_INTERNAL, "out of memory");
-    } else if (len && memchr(table, 0, len)) {
-        fail(c, CZK_USAGE, "table name contains a NUL byte");
+    } else if ((len && memchr(table, 0, len)) || (schema_len && memchr(schema, 0, schema_len))) {
+        fail(c, CZK_USAGE, "schema or table name contains a NUL byte");
     } else {
         pthread_mutex_lock(&c->db->lock);
         int scope = tx == 0 ? CZK_TRANSACTION : check_scope(c->db, tx, &message);
@@ -686,9 +708,15 @@ uint64_t czk_appender(uint64_t h, uint64_t tx, const uint8_t *table, size_t len)
         if (scope != CZK_OK) fail(c, scope, message ? message : "no open transaction");
         else {
             c->append_tx = tx;
-            if (duckdb_appender_create(c->db->con, NULL, name, &c->appender) != DuckDBSuccess) fail_appender(c);
+            if (duckdb_appender_create(c->db->con, schema_len ? space : NULL, name, &c->appender) != DuckDBSuccess) {
+                fail_appender(c);
+            } else if (c->db->timeout_ms) {
+                set_running(c->db, 1);
+                c->timed = 1;
+            }
         }
     }
+    free(space);
     free(name);
     return (uint64_t)(uintptr_t)c;
 }
@@ -721,12 +749,15 @@ void czk_append_blob(uint64_t h, const uint8_t *p, size_t len) {
 }
 void czk_append_end_row(uint64_t h) {
     APPEND(duckdb_appender_end_row(c->appender));
+    check_deadline(CALL(h));
     if (CALL(h)->err_kind == CZK_OK) CALL(h)->appended++;
 }
 
 /* Write everything still buffered. Returns the number of rows appended. */
 int64_t czk_append_finish(uint64_t h) {
+    check_deadline(CALL(h));
     APPEND(duckdb_appender_close(c->appender));
+    stop_timing(CALL(h));
     CALL(h)->finished = CALL(h)->err_kind == CZK_OK;
     return CALL(h)->err_kind == CZK_OK ? (int64_t)CALL(h)->appended : 0;
 }
@@ -937,6 +968,7 @@ size_t czk_cell_copy(uint64_t h, uint8_t *out, size_t cap) {
 
 void czk_free(uint64_t h) {
     czk_call *c = CALL(h);
+    stop_timing(c);
     if (c->cell_owned) duckdb_free(c->cell_owned);
     if (c->chunk) duckdb_destroy_data_chunk(&c->chunk);
     if (c->has_result) duckdb_destroy_result(&c->result);
