@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 
 blood=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' workspace.blood)
-duckdb=$(sed -n 's/^DUCKDB_VERSION=//p' .github/scripts/setup-linux.sh)
+duckdb=$(sed -n 's/^DUCKDB_VERSION=//p' .github/scripts/setup.sh)
 status=0
 
 fail() { echo "version drift: $*" >&2; status=1; }

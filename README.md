@@ -5,7 +5,7 @@
 Named after the Polish duck blood soup.
 
 Early software for a pre-alpha language. Tested with **Blood 0.0.24** and **DuckDB 2.0.1** on
-Apple Silicon (macOS 15) and in CI on Linux x86_64 and arm64. DuckDB 1.x does not compile.
+in CI on Apple Silicon (macOS 15) and Linux x86_64 and arm64. DuckDB 1.x does not compile.
 
 ## Install
 
