@@ -66,7 +66,7 @@ priv fn read_cell(db: u64, call: u64, col: u64, name: str) -> sql.Val needs { Sy
             fail sql.Error.Decode
         }
         _ => {
-            Sys.czk_note(db, "column `$name` has a DuckDB type that sql.Val cannot hold; CAST it to VARCHAR")
+            Sys.czk_note(db, "column `$name` has a DuckDB type that sql.Val cannot hold; CAST it to VARCHAR, or CAST(to_json(..) AS VARCHAR) for nested values")
             fail sql.Error.Decode
         }
     }
