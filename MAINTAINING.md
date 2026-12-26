@@ -11,7 +11,7 @@ How to follow Blood and DuckDB releases, and what must be true before a release.
 
 | Czernina | Blood | DuckDB |
 |---|---|---|
-| 0.3.1 | 0.0.23, 0.0.22 (consumer smoke test) | 2.0.1 |
+| 0.3.1 | 0.0.24; 0.0.23; 0.0.22 (consumer smoke test) | 2.0.1 |
 | 0.3.0 | 0.0.23 | 2.0.1 |
 | 0.2.0 | 0.0.23, 0.0.22 (consumer smoke test) | 2.0.1 |
 | 0.1.0 | 0.0.22, 0.0.23 (consumer smoke test) | 2.0.1 |
@@ -30,8 +30,6 @@ Never move or delete a published tag: lock files record the commit behind it.
 
 | What | Source of truth | Also written in |
 |---|---|---|
-| 0.3.0 | 0.0.23 | 2.0.1 |
-| 0.2.0 | 0.0.23, 0.0.22 (consumer smoke test) | 2.0.1 |
 | Blood | `workspace.blood` | `package.lock`, `README.md`, `site/template.html` |
 | DuckDB | `.github/scripts/setup-linux.sh` (with two checksums) | `README.md`, `site/template.html` |
 | Czernina | `version` in `package.blood` and the Git tag | `README.md`, `site/build.py` |
@@ -50,8 +48,10 @@ workflows off after 60 days without repository activity; turn it back on from th
    [release](https://github.com/anomalyco/blood/releases). Check breaking changes against `ffi`,
    packages, capabilities and `sql`. `api-diff.txt` lists signature changes.
 2. Change `toolchain` in `workspace.blood`. `blood` downloads that version on the next command.
-3. `blood pkg update`, then `blood check && blood lint && blood test`.
-4. Run the four examples, and `blood test --asan` and `--ubsan`.
+3. `blood pkg update`, then `blood rewrite --to NEW --from OLD` (a dry run; add `--apply` if it
+   would change files), then `blood check && blood lint && blood test`.
+4. Run the four examples, and `blood test --asan` and `--ubsan`. Install the latest released tag
+   from an empty folder on the new Blood: if that fails, users need a new release.
 5. Reread `blood guide ffi` and `blood guide packages` for changed rules, and check whether
    `pkg/sql` gained operations or types the adapter should implement (`pkg/sql/db.blood`).
 6. Update the other places in the table above, and add a compatibility row.
