@@ -1,0 +1,46 @@
+/// A Quack server and a client in one program, over localhost: the client reads and writes the
+/// server's tables. Run with `blood run quack.main`. DuckDB downloads its `quack` extension the
+/// first time. Exits with 1 if any result is not the expected one.
+namespace quack
+
+const ADDRESS: str = "quack:localhost:9494"
+
+fn client(token: str) -> bool needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    sql.exec("ATTACH '$ADDRESS' AS remote (TOKEN '$token')", [])?
+
+    let inserted = sql.exec("INSERT INTO remote.ducks VALUES (2, 'Mallory'), (3, 'Teal')", [])?
+    let updated = sql.exec("UPDATE remote.ducks SET name = upper(name)", [])?
+    let missed = sql.exec("DELETE FROM remote.ducks WHERE id = 99", [])?
+    std.sys.Stdio.write_out("inserted $inserted, updated $updated, deleted $missed\n")?
+
+    let undone: Result<(), sql.Error> = try {
+        sql.tx(|mut tx: sql.Tx| {
+            let _ = tx.exec(sql"DELETE FROM remote.ducks")?
+            fail sql.Error.Usage
+        })?
+    }
+    let left = sql.scalar<i64>("SELECT count(*) FROM remote.ducks", [])?
+    std.sys.Stdio.write_out("after a rolled back delete: $left ducks\n")?
+
+    inserted == 2 && updated == 3 && missed == 0 && undone.is_err() && left == 3
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { czernina.Sys, czernina.Memory } {
+            sql.exec_script("INSTALL quack; LOAD quack")?
+            sql.exec_script("CREATE TABLE ducks(id BIGINT PRIMARY KEY, name VARCHAR); INSERT INTO ducks VALUES (1, 'Ada')")?
+            // Without a token of your own, the server makes one and returns it.
+            let token = sql.scalar<str>("SELECT auth_token FROM quack_serve('$ADDRESS')", [])?
+            // The client is a second, separate database.
+            provide { czernina.Memory } {
+                if client(token)? { 0 } else { 1 }
+            }
+        }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("quack: failed")
+            1
+        }
+    }
+}

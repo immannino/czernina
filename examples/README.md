@@ -9,6 +9,7 @@ first (see the [main README](../README.md#install)).
 | `blood run analytics.main` | SQL straight over [`data/orders.csv`](data/orders.csv), exported to Parquet |
 | `blood run ledger.main` | A database file, migrations, and a transaction that rolls back |
 | `blood run errors.main` | Matching on `sql.Error` and reading DuckDB's message |
+| `blood run quack.main` | A Quack server and client over localhost (downloads DuckDB's `quack` extension once) |
 
 `ledger.main` keeps `ledger.duckdb` between runs, so balances carry over. Delete the file to start
 again.

@@ -23,7 +23,7 @@ Apple Silicon (macOS 15) and in CI on Linux x86_64 and arm64. DuckDB 1.x does no
 
    ```sh
    blood pkg add sql --caps Clock
-   blood pkg add github:immannino/czernina@v0.3.1 --caps Clock --allow-ffi
+   blood pkg add github:immannino/czernina@v0.3.2 --caps Clock --allow-ffi
    ```
 
 `--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
@@ -107,6 +107,25 @@ priv fn record(path: str, id: i64) needs { czernina.Sys } fails { sql.Error } {
 When two workers write the same row, one fails with `sql.Error.Busy` and can run again.
 `sql.tx_retry` does that with no delay, so be generous: with eight workers updating one row, 3 or 10
 attempts lost updates in our tests and 100 did not. Workers each using `Memory` share nothing.
+
+## Quack (client and server)
+
+DuckDB's [Quack protocol](https://duckdb.org/docs/2.0/quack/overview) needs nothing extra from
+Czernina: it is SQL. [`examples/quack.blood`](examples/quack.blood) runs a server and a client.
+
+```sql
+INSTALL quack; LOAD quack;                                      -- downloads the extension once
+SELECT auth_token FROM quack_serve('quack:localhost:9494');     -- server
+ATTACH 'quack:localhost:9494' AS remote (TOKEN '...');          -- client, another database
+```
+
+Reads, writes and `sql.tx` work on `remote.` tables. Keep in mind:
+
+- `czernina.append` does not work on remote tables. Use `INSERT`.
+- A remote write whose SQL contains the word `returning`, even in a string, reports 0 changed rows.
+- The server runs only while its database is open. In our test, `quack_stop` did not cut off a
+  client that was already attached, so do not rely on it to revoke access.
+- The server listens on localhost unless told otherwise. Read DuckDB's docs before exposing it.
 
 ## Query timeouts
 
