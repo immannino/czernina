@@ -5,6 +5,9 @@
  * Everything that dereferences a DuckDB pointer therefore lives here: Blood sees only
  * opaque handles, scalars, and copies into its own buffers.
  */
+/* For duckdb_execute_prepared_streaming, the only way to read a result without DuckDB holding
+ * all of it. It is deprecated with no replacement, and `czk_cursor_open` is its one caller. */
+#define DUCKDB_API_ALLOW_DEPRECATED 1
 #include <duckdb.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -23,6 +26,8 @@ enum {
 /* Keep in step with `read_cell` in run.blood. */
 enum { CELL_NULL = 0, CELL_BOOL, CELL_INT, CELL_REAL, CELL_TEXT, CELL_BYTES, CELL_UNSUPPORTED, CELL_OVERFLOW };
 
+typedef struct czk_call czk_call;
+
 typedef struct {
     duckdb_database db;
     duckdb_connection con;
@@ -31,6 +36,8 @@ typedef struct {
     uint64_t next_tx;
     char *last_error;
     int poisoned;         /* the open transaction must not commit */
+    czk_call *cursor;     /* the open streaming read, which owns the connection */
+    uint64_t next_cursor;
 
     /* Query timeout. `watch` guards the fields below; the thread exists when `timeout_ms` is set. */
     uint64_t timeout_ms;
@@ -42,8 +49,9 @@ typedef struct {
     int closing;
 } czk_db;
 
-typedef struct {
+struct czk_call {
     czk_db *db;
+    uint64_t cursor_id; /* set on the call kept in `db->cursor` */
     duckdb_prepared_statement stmt;
     duckdb_result result;
     int has_result;
@@ -65,7 +73,7 @@ typedef struct {
     const char *cell_ptr;
     size_t cell_len;
     char *cell_owned; /* DuckDB-allocated text backing `cell_ptr`, if any */
-} czk_call;
+};
 
 #define DB(h) ((czk_db *)(uintptr_t)(h))
 #define CALL(h) ((czk_call *)(uintptr_t)(h))
@@ -315,8 +323,19 @@ size_t czk_open_error_len(void) { return strlen(open_error); }
 
 size_t czk_open_error_copy(uint8_t *out, size_t cap) { return copy_out(open_error, strlen(open_error), out, cap); }
 
+void czk_free(uint64_t h);
+
+static void close_cursor(czk_db *db) {
+    pthread_mutex_lock(&db->lock);
+    czk_call *cursor = db->cursor;
+    db->cursor = NULL;
+    pthread_mutex_unlock(&db->lock);
+    if (cursor) czk_free((uint64_t)(uintptr_t)cursor);
+}
+
 void czk_close(uint64_t h) {
     czk_db *db = DB(h);
+    close_cursor(db);
     if (db->timeout_ms) {
         pthread_mutex_lock(&db->watch);
         db->closing = 1;
@@ -363,6 +382,10 @@ void czk_note(uint64_t h, const uint8_t *message, size_t len) {
 
 /* `tx` 0 is autocommit. Called with `db->lock` held; returns an error kind. */
 static int check_scope(const czk_db *db, uint64_t tx, const char **message) {
+    if (db->cursor) {
+        *message = "a streaming read is open on this database";
+        return CZK_BUSY;
+    }
     if (tx == 0 && db->tx != 0) {
         *message = "a transaction is open on this database";
         return CZK_BUSY;
@@ -487,6 +510,60 @@ void czk_execute(uint64_t h, uint64_t tx) {
     else take_result(c, state);
 }
 
+/* ---- streaming reads ---------------------------------------------------- */
+
+/* Run a prepared and bound `SELECT` without materializing it. On success the statement and
+ * result move to `db->cursor`, and the returned serial number names them. */
+uint64_t czk_cursor_open(uint64_t h, uint64_t tx) {
+    czk_call *c = CALL(h);
+    czk_db *db = c->db;
+    if (c->err_kind != CZK_OK) return 0;
+    /* Stopping part way must not be able to leave a write half done. */
+    if (duckdb_prepared_statement_type(c->stmt) != DUCKDB_STATEMENT_TYPE_SELECT) {
+        fail(c, CZK_USAGE, "only a SELECT can be streamed");
+        return 0;
+    }
+    czk_call *kept = new_call(db);
+    const char *message = NULL;
+    duckdb_state state = DuckDBError;
+    pthread_mutex_lock(&db->lock);
+    int scope = check_scope(db, tx, &message);
+    if (scope == CZK_OK) {
+        set_running(db, 1);
+        state = duckdb_execute_prepared_streaming(c->stmt, &c->result);
+        set_running(db, 0);
+    }
+    pthread_mutex_unlock(&db->lock);
+    if (scope != CZK_OK) fail(c, scope, message);
+    else take_result(c, state);
+    if (c->err_kind != CZK_OK) {
+        free(kept);
+        return 0;
+    }
+    *kept = *c;
+    c->stmt = NULL;
+    c->has_result = 0;
+    c->has_rows = 0;
+    pthread_mutex_lock(&db->lock);
+    uint64_t id = kept->cursor_id = ++db->next_cursor;
+    db->cursor = kept;
+    pthread_mutex_unlock(&db->lock);
+    return id;
+}
+
+/* The open cursor's call, or 0 when `id` does not name it. */
+uint64_t czk_cursor(uint64_t h, uint64_t id) {
+    czk_db *db = DB(h);
+    pthread_mutex_lock(&db->lock);
+    czk_call *cursor = db->cursor && db->cursor->cursor_id == id ? db->cursor : NULL;
+    pthread_mutex_unlock(&db->lock);
+    return (uint64_t)(uintptr_t)cursor;
+}
+
+void czk_cursor_close(uint64_t h, uint64_t id) {
+    if (czk_cursor(h, id)) close_cursor(DB(h));
+}
+
 uint64_t czk_script(uint64_t h, const uint8_t *sql, size_t len) {
     czk_call *c = new_call(DB(h));
     char *text = copy_str(sql, len);
@@ -527,6 +604,11 @@ uint64_t czk_begin(uint64_t h, int64_t read_only) {
     czk_call *c = new_call(DB(h));
     czk_db *db = c->db;
     pthread_mutex_lock(&db->lock);
+    if (db->cursor) {
+        pthread_mutex_unlock(&db->lock);
+        fail(c, CZK_BUSY, "a streaming read is open on this database");
+        return (uint64_t)(uintptr_t)c;
+    }
     if (db->tx != 0) {
         pthread_mutex_unlock(&db->lock);
         fail(c, CZK_BUSY, "a transaction is already open on this database");
@@ -543,6 +625,8 @@ uint64_t czk_finish(uint64_t h, uint64_t tx, int64_t commit) {
     czk_call *c = new_call(DB(h));
     czk_db *db = c->db;
     const char *message = NULL;
+    /* Ending the transaction discards a read left open, so that this can never be refused. */
+    if (tx != 0 && tx == db->tx) close_cursor(db);
     pthread_mutex_lock(&db->lock);
     int scope = tx == 0 ? CZK_TRANSACTION : check_scope(db, tx, &message);
     duckdb_state state = DuckDBError;
@@ -695,7 +779,15 @@ int64_t czk_next_row(uint64_t h) {
     if (!c->has_rows) return 0;
     while (!c->chunk || c->row >= duckdb_data_chunk_get_size(c->chunk)) {
         if (c->chunk) duckdb_destroy_data_chunk(&c->chunk);
-        c->chunk = duckdb_fetch_chunk(c->result);
+        if (c->cursor_id) {
+            pthread_mutex_lock(&c->db->lock);
+            set_running(c->db, 1);
+            c->chunk = duckdb_fetch_chunk(c->result);
+            set_running(c->db, 0);
+            pthread_mutex_unlock(&c->db->lock);
+        } else {
+            c->chunk = duckdb_fetch_chunk(c->result);
+        }
         c->row = 0;
         if (!c->chunk) {
             c->has_rows = 0;

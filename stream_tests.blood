@@ -1,0 +1,158 @@
+/// `czernina.for_each`: results larger than one batch, and what an open read may not do.
+namespace czernina
+
+@derive(sql.Row, Copy)
+priv struct Number {
+    priv n: i64,
+}
+
+priv fn open_read() -> u64 needs { Duckdb } fails { sql.Error } {
+    Duckdb.cursor_open(.Auto, "SELECT i AS n FROM range(5000) t(i)", [])?
+}
+
+test "for_each visits every row across many batches" {
+    provide { Sys, Memory } {
+        let sum: i64 = 0
+        let seen = for_each("SELECT i AS n FROM range(100000) t(i)", [], |row: Number| { sum = sum + row.n })?
+        assert seen == 100000
+        assert sum == 4999950000
+        // The connection is free again.
+        assert sql.scalar<i64>("SELECT 1", [])? == 1
+    }
+}
+
+test "for_each binds parameters and accepts an empty result" {
+    provide { Sys, Memory } {
+        assert for_each("SELECT i AS n FROM range(10) t(i) WHERE i >= ?", [sql.int(7)], |row: Number| { assert row.n >= 7 })? == 3
+        assert for_each("SELECT 1 AS n WHERE false", [], |row: Number| { assert row.n < 0 })? == 0
+    }
+}
+
+test "statements are refused while a read is open, and nothing is written" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(n BIGINT)")?
+        let cursor = open_read()?
+        let write: Result<i64, sql.Error> = try sql.exec("INSERT INTO t VALUES (1)", [])
+        assert write is .Err(.Busy)
+        let script: Result<(), sql.Error> = try sql.exec_script("INSERT INTO t VALUES (2)")
+        assert script is .Err(.Busy)
+        let second: Result<u64, sql.Error> = try open_read()
+        assert second is .Err(.Busy)
+        let tx: Result<(), sql.Error> = try { sql.tx(|mut _tx: sql.Tx| {})? }
+        assert tx.is_err()
+        let rows = Duckdb.cursor_next(cursor)?
+        assert rows.items.len() == 1024
+        Duckdb.cursor_close(cursor)
+        assert sql.scalar<i64>("SELECT count(*) FROM t", [])? == 0
+    }
+}
+
+test "a failing handler stops the read and frees the connection" {
+    provide { Sys, Memory } {
+        let seen: i64 = 0
+        let outcome: Result<u64, sql.Error> = try {
+            for_each("SELECT i AS n FROM range(100000) t(i)", [], |_row: Number| {
+                seen = seen + 1
+                if seen == 3 { fail sql.Error.NotFound }
+            })?
+        }
+        assert outcome is .Err(.NotFound)
+        assert seen == 3
+        assert sql.scalar<i64>("SELECT 1", [])? == 1
+    }
+}
+
+test "an error part way through a read is reported" {
+    provide { Sys, Memory } {
+        let outcome: Result<u64, sql.Error> = try {
+            for_each("SELECT CASE WHEN i < 50000 THEN i ELSE CAST('x' AS BIGINT) END AS n FROM range(100000) t(i)", [], |_row: Number| {})?
+        }
+        assert outcome is .Err(.Decode)
+        assert sql.scalar<i64>("SELECT 1", [])? == 1
+    }
+}
+
+test "only a SELECT can be streamed, and refusing one runs nothing" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(n BIGINT)")?
+        let outcome: Result<u64, sql.Error> = try {
+            for_each("INSERT INTO t VALUES (1) RETURNING n", [], |_row: Number| {})?
+        }
+        assert outcome is .Err(.Usage)
+        assert sql.scalar<i64>("SELECT count(*) FROM t", [])? == 0
+    }
+}
+
+test "for_each_in reads its transaction's own writes, and the transaction still commits" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(n BIGINT)")?
+        sql.tx(|mut tx: sql.Tx| {
+            let _ = tx.exec(sql"INSERT INTO t VALUES (1), (2), (3)")?
+            let sum: i64 = 0
+            let _ = for_each_in(tx.id(), "SELECT n FROM t", [], |row: Number| { sum = sum + row.n })?
+            assert sum == 6
+            let _ = tx.exec(sql"INSERT INTO t VALUES (4)")?
+        })?
+        assert sql.scalar<i64>("SELECT count(*) FROM t", [])? == 4
+    }
+}
+
+test "rollback succeeds with a read left open" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE t(n BIGINT)")?
+        let outcome: Result<(), sql.Error> = try {
+            sql.tx(|mut tx: sql.Tx| {
+                let _ = tx.exec(sql"INSERT INTO t VALUES (1)")?
+                let cursor = Duckdb.cursor_open(.In(tx.id()), "SELECT n FROM t", [])?
+                let stale: Result<sql.Rows, sql.Error> = try Duckdb.cursor_next(cursor + 1)
+                assert stale is .Err(.Usage)
+                fail sql.Error.NotFound
+            })?
+        }
+        assert outcome is .Err(.NotFound)
+        assert sql.scalar<i64>("SELECT count(*) FROM t", [])? == 0
+    }
+}
+
+test "a read slower than the query timeout is interrupted" {
+    provide { Sys, OpenWith("", Options { query_timeout_ms: 200 }) } {
+        // The first batch is quick; matching anything more would take far longer than the limit.
+        let outcome: Result<u64, sql.Error> = try {
+            for_each("SELECT i AS n FROM range(100000000000) t(i) WHERE i < 10 OR i < 0", [], |_row: Number| {})?
+        }
+        assert outcome is .Err(.Timeout)
+        assert sql.scalar<i64>("SELECT 1", [])? == 1
+    }
+}
+
+priv fn write_while_reading(path: str) -> i64 needs { Sys } fails { sql.Error } {
+    provide { Open(path) } {
+        sql.exec_script("CREATE TABLE t(n BIGINT); INSERT INTO t SELECT * FROM range(5000)")?
+        let cursor = Duckdb.cursor_open(.Auto, "SELECT n FROM t", [])?
+        let read: u64 = Duckdb.cursor_next(cursor)?.items.len()
+        provide { Open(path) } {
+            let _ = sql.exec("INSERT INTO t SELECT * FROM range(5000)", [])?
+        }
+        loop {
+            let rows = Duckdb.cursor_next(cursor)?
+            if rows.items.len() == 0 { break }
+            read = read + rows.items.len()
+        }
+        Duckdb.cursor_close(cursor)
+        // The read sees the table as it was when it began.
+        assert read == 5000
+        sql.scalar<i64>("SELECT count(*) FROM t", [])?
+    }
+}
+
+test "another connection can write while a read is open" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("czernina")?
+        let path = std.path.join(dir.path(), "read.duckdb")
+        let found: Result<i64, sql.Error> = try {
+            provide { Sys } { write_while_reading(path)? }
+        }
+        std.r#test.TempDir.close(move dir)?
+        assert found.ok() == .Some(10000)
+    }
+}

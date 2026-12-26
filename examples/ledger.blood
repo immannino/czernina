@@ -33,10 +33,12 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             let applied = sql.migrate(migrations().view_of())?
             std.sys.Stdio.write_out("applied $applied migration(s)\n")?
 
-            transfer("Ada", "Grace", 30)?
-            let too_much: Result<(), sql.Error> = try transfer("Ada", "Grace", 1_000)
-            if too_much.is_err() {
-                std.sys.Stdio.write_out("refused: ${czernina.Duckdb.last_error()}\n")?
+            // The file is kept between runs, so in time Ada cannot cover the first transfer either.
+            for amount in [30i64, 1_000] {
+                let moved: Result<(), sql.Error> = try transfer("Ada", "Grace", amount)
+                if moved.is_err() {
+                    std.sys.Stdio.write_out("refused to move $amount: ${czernina.Duckdb.last_error()}\n")?
+                }
             }
 
             for a in sql.query_as<Account>("SELECT owner, balance FROM accounts ORDER BY owner", [])? {

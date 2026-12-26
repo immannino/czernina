@@ -11,6 +11,7 @@ How to follow Blood and DuckDB releases, and what must be true before a release.
 
 | Czernina | Blood | DuckDB |
 |---|---|---|
+| 0.4.0 | 0.0.24 | 2.0.1 |
 | 0.3.2 | 0.0.24 | 2.0.1 |
 | 0.3.1 | 0.0.24; 0.0.23; 0.0.22 (consumer smoke test) | 2.0.1 |
 | 0.3.0 | 0.0.23 | 2.0.1 |
@@ -67,7 +68,9 @@ workflows off after 60 days without repository activity; turn it back on from th
 3. Install the same version locally (see the README) and run the tests.
 4. Errors are partly classified by message text (`kind_from_message`). The error tests must pass;
    do not loosen them to get through an upgrade.
-5. Update the docs and the compatibility table.
+5. `czk_cursor_open` calls the deprecated `duckdb_execute_prepared_streaming`. If it is gone, look
+   for its replacement. Run `stream.main` and check that its memory use stays flat.
+6. Update the docs and the compatibility table.
 
 ## Release checklist
 
