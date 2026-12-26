@@ -79,12 +79,12 @@ INSTALL = tabs("install", [
     ("terminal", command(
         "brew install duckdb\n"
         "blood pkg add sql --caps Clock\n"
-        "blood pkg add github:immannino/czernina@v0.3.1 --caps Clock --allow-ffi")),
+        "blood pkg add github:immannino/czernina@v0.3.2 --caps Clock --allow-ffi")),
     ("agent", command(f"Add Czernina from {REPO} to this Blood project and read its README.")),
     ("package.blood", command(
         'deps: [\n'
         '    Dep { name: "sql", source: .Blood, caps: [.Clock] }\n'
-        '    Dep { name: "czernina", source: .Git { url: "' + REPO + '.git", tag: "v0.3.1" },\n'
+        '    Dep { name: "czernina", source: .Git { url: "' + REPO + '.git", tag: "v0.3.2" },\n'
         '          caps: [.Clock], allow_ffi: true }\n'
         ']')),
 ])

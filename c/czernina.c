@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 /* Keep in step with `error_from_kind` in run.blood. */
@@ -47,6 +48,7 @@ typedef struct {
     duckdb_result result;
     int has_result;
     int has_rows;
+    int returning;   /* the SQL mentions RETURNING, so a `Count` result is not a change count */
     duckdb_data_chunk chunk;
     idx_t row;       /* next row within `chunk` */
     idx_t ncols;
@@ -383,6 +385,12 @@ static int roll_back_stray(czk_db *db) {
     return stray;
 }
 
+static int mentions_returning(const char *text) {
+    for (; *text; text++)
+        if (strncasecmp(text, "returning", 9) == 0) return 1;
+    return 0;
+}
+
 /* Prepare exactly one statement. `duckdb_prepare` alone would run every statement but the
  * last as a side effect, so count them first. */
 uint64_t czk_prepare(uint64_t h, uint64_t tx, const uint8_t *sql, size_t len) {
@@ -394,6 +402,7 @@ uint64_t czk_prepare(uint64_t h, uint64_t tx, const uint8_t *sql, size_t len) {
         free(text);
         return (uint64_t)(uintptr_t)c;
     }
+    c->returning = mentions_returning(text);
     int kind = CZK_OK;
     const char *message = NULL;
     duckdb_extracted_statements extracted = NULL;
@@ -642,9 +651,28 @@ int64_t czk_append_finish(uint64_t h) {
 
 int64_t czk_error_kind(uint64_t h) { return CALL(h)->err_kind; }
 
+/* A write to a remote table (Quack) comes back as an ordinary result holding one `Count`
+ * row, and `duckdb_rows_changed` says 0. */
+static int is_count_row(czk_call *c) {
+    duckdb_statement_type type = duckdb_prepared_statement_type(c->stmt);
+    return (type == DUCKDB_STATEMENT_TYPE_INSERT || type == DUCKDB_STATEMENT_TYPE_UPDATE ||
+            type == DUCKDB_STATEMENT_TYPE_DELETE || type == DUCKDB_STATEMENT_TYPE_MERGE_INTO) &&
+           !c->returning && c->has_rows && c->ncols == 1 &&
+           duckdb_column_type(&c->result, 0) == DUCKDB_TYPE_BIGINT &&
+           strcmp(duckdb_column_name(&c->result, 0), "Count") == 0;
+}
+
+/* Consumes the result's rows, so it is only for statements whose rows are not read. */
 int64_t czk_changes(uint64_t h) {
     czk_call *c = CALL(h);
-    return c->has_result && c->err_kind == CZK_OK ? (int64_t)duckdb_rows_changed(&c->result) : 0;
+    if (!c->has_result || c->err_kind != CZK_OK) return 0;
+    if (!is_count_row(c)) return (int64_t)duckdb_rows_changed(&c->result);
+    int64_t changes = 0;
+    duckdb_data_chunk chunk = duckdb_fetch_chunk(c->result);
+    if (chunk && duckdb_data_chunk_get_size(chunk) == 1)
+        changes = *(const int64_t *)duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0));
+    duckdb_destroy_data_chunk(&chunk);
+    return changes;
 }
 
 uint64_t czk_column_count(uint64_t h) { return CALL(h)->ncols; }

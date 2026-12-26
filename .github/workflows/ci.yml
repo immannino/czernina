@@ -12,7 +12,7 @@ jobs:
   versions:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: sh .github/scripts/check-versions.sh
 
   linux:
@@ -23,9 +23,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: sh .github/scripts/setup-linux.sh
       - run: sh .github/scripts/test.sh
+      # Apart from test.sh because DuckDB downloads its Quack extension here.
+      - name: Quack client and server
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          cd examples && blood run quack.main
       - name: Sanitizers
         run: |
           sudo apt-get update

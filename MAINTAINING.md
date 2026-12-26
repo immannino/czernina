@@ -11,6 +11,7 @@ How to follow Blood and DuckDB releases, and what must be true before a release.
 
 | Czernina | Blood | DuckDB |
 |---|---|---|
+| 0.3.2 | 0.0.24 | 2.0.1 |
 | 0.3.1 | 0.0.24; 0.0.23; 0.0.22 (consumer smoke test) | 2.0.1 |
 | 0.3.0 | 0.0.23 | 2.0.1 |
 | 0.2.0 | 0.0.23, 0.0.22 (consumer smoke test) | 2.0.1 |
@@ -84,7 +85,9 @@ workflows off after 60 days without repository activity; turn it back on from th
 - Follow `blood guide style`, `naming` and `traps`.
 - Ask for the fewest capabilities. A new one in `package.blood` is a breaking change for consumers.
 - All pointer handling stays in `c/czernina.c`. Every handle is freed on every path.
-- Every behavior change has a test that runs against real DuckDB.
+- Every behavior change has a test that runs against real DuckDB. Quack behavior is checked by
+  `examples/quack.blood`, which CI runs.
+- Pin GitHub Actions to full commit hashes. Dependabot proposes the updates.
 - Run `blood test --tsan` on macOS after touching threads or the shim. On Linux it also reports races
   between accesses inside the prebuilt `libduckdb`, which ThreadSanitizer cannot see into; read each
   report for an access made by our code.
