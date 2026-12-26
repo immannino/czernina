@@ -189,9 +189,16 @@ A database that cannot be opened fails with `sql.Error.Connection`; `czernina.op
 | `VARCHAR`, `ENUM` | `Text` |
 | `BLOB` | `Bytes` |
 | Date, time, timestamp, `INTERVAL`, `DECIMAL`, `UUID` | `Text`, as DuckDB prints it |
-| `LIST`, `STRUCT`, `MAP`, `ARRAY`, `UNION` and others | Fails with `Decode`. `CAST` to `VARCHAR` |
+| `LIST`, `STRUCT`, `MAP`, `ARRAY`, `UNION` and others | Fails with `Decode`. See below |
 
 `sum` over integers returns a `HUGEINT`, which arrives as `Int` when it fits.
+
+For nested values, let DuckDB convert them in the query:
+
+- **Best:** select the parts you need, such as `s.id` or `tags[1]`, or `unnest` a list into rows.
+- **The whole value:** `CAST(to_json(s) AS VARCHAR)` gives JSON, as `Text`. JSON support is built
+  into DuckDB.
+- `CAST(s AS VARCHAR)` also works, but gives DuckDB's own format (`{'id': 1}`), which is not JSON.
 
 ## Limits
 

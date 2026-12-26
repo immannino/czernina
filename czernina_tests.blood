@@ -238,3 +238,17 @@ test "sql.tx commits on success, rolls back on failure, and InTx runs existing f
         assert count()? == 2
     }
 }
+
+test "nested values arrive as JSON text, or by their parts" {
+    provide { Sys, Memory } {
+        sql.exec_script("CREATE TABLE n AS SELECT {'id': 7, 'tags': ['a', 'b\"c']} AS s")?
+        assert sql.scalar<str>("SELECT CAST(to_json(s) AS VARCHAR) FROM n", [])? == "{\"id\":7,\"tags\":[\"a\",\"b\\\"c\"]}"
+        assert sql.scalar<str>("SELECT CAST(to_json(MAP {'k': 1}) AS VARCHAR)", [])? == "{\"k\":1}"
+        assert sql.scalar<i64>("SELECT s.id FROM n", [])? == 7
+        assert sql.scalar<str>("SELECT unnest(s.tags) FROM n LIMIT 1", [])? == "a"
+
+        let whole: Result<str, sql.Error> = try sql.scalar<str>("SELECT s FROM n", [])
+        assert whole is .Err(.Decode)
+        assert Duckdb.last_error().contains("to_json")
+    }
+}
