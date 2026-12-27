@@ -266,6 +266,170 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 }
 ```
 
+## Your own field types
+
+A field can be any type that implements `sql.FromVal`, and a parameter any type with `sql.ToVal`.
+Use that for exact decimals (Blood's `decimal` package), for your own date type, and for lists and
+structs, which you read as JSON.
+
+Add the decimal package with `blood pkg add decimal`.
+
+```blood
+namespace typed
+
+/// An exact amount. DuckDB sends `DECIMAL` as text.
+struct Money {
+    value: decimal.Decimal,
+}
+
+impl sql.FromVal for Money {
+    fn from_val(v: sql.Val) -> Money fails { sql.Error } {
+        let Option.Some(text) = v.as_str() else { fail sql.Error.Decode }
+        let parsed: Option<decimal.Decimal> = try decimal.Decimal.parse(text.to_owned())
+        let Option.Some(value) = parsed else { fail sql.Error.Decode }
+        Money { value: value }
+    }
+}
+
+/// A list column, selected as `CAST(to_json(tags) AS VARCHAR)`.
+struct Tags {
+    items: Vec<str>,
+}
+
+impl sql.FromVal for Tags {
+    fn from_val(v: sql.Val) -> Tags fails { sql.Error } {
+        let Option.Some(text) = v.as_str() else { fail sql.Error.Decode }
+        let parsed: Option<Vec<str>> = try std.json.decode<Vec<str>>(text.to_owned())
+        let Option.Some(items) = parsed else { fail sql.Error.Decode }
+        Tags { items: items }
+    }
+}
+
+/// A date that binds as a parameter.
+struct Date {
+    year: i64,
+    month: i64,
+    day: i64,
+}
+
+impl sql.ToVal for Date {
+    fn to_val(d: Date) -> sql.Val fails { sql.Error } {
+        sql.text("${d.year}-${d.month}-${d.day}")
+    }
+}
+
+/// A struct column, decoded from its JSON.
+@derive(std.Json)
+struct Cook {
+    name: str,
+    years: i64,
+}
+
+@derive(sql.Row)
+struct Dish {
+    name: str,
+    price: Money,
+    tags: Tags,
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { czernina.Sys } {
+        try {
+            provide { czernina.Memory } {
+                sql.exec_script("""
+                    CREATE TABLE dishes(name VARCHAR, price DECIMAL(10, 2), tags VARCHAR[], added DATE);
+                    INSERT INTO dishes VALUES ('czernina', 19.90, ['soup', 'duck'], '2026-03-01'),
+                                              ('pierogi', 0.10, [], '2026-03-05');
+                    """)?
+
+                let since = Date { year: 2026, month: 3, day: 1 }
+                let query = "SELECT name, price, CAST(to_json(tags) AS VARCHAR) AS tags FROM dishes WHERE added >= CAST(? AS DATE) ORDER BY name"
+                for dish in sql.query_as<Dish>(query, [sql.ToVal.to_val(since)?])? {
+                    std.sys.Stdio.write_out("${dish.name}: ${dish.price.value.to_str()}, ${dish.tags.items.len()} tag(s)\n")?
+                }
+
+                let json = sql.scalar<str>("SELECT CAST(to_json({name: 'Ada', years: 7}) AS VARCHAR)", [])?
+                let cook: Option<Cook> = try std.json.decode<Cook>(json)
+                let Option.Some(chef) = cook else { fail sql.Error.Decode }
+
+                // A timestamp as microseconds since 1970, and back.
+                let at = sql.scalar<i64>("SELECT epoch_us(TIMESTAMP '2026-03-01 12:30:00')", [])?
+                let back = sql.scalar<str>("SELECT CAST(make_timestamp(?) AS VARCHAR)", [sql.int(at)])?
+                std.sys.Stdio.write_out("${chef.name} cooked for ${chef.years} years, until $back\n")?
+            }
+            0
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("typed failed: ${czernina.error_message()}")
+                1
+            }
+        }
+    }
+}
+```
+
+A `TIMESTAMP` is easiest as a number: select `epoch_us(at)` into an `i64`, and bind it back with
+`make_timestamp(?)`. For a struct column, decode its JSON into a `@derive(std.Json)` struct.
+
+## Arrow
+
+Czernina has no native Arrow reads. Blood's `arrow` package builds Arrow arrays and writes Arrow
+files, so fill its builders from `for_each`. Add it with `blood pkg add arrow`. To hand data to
+another tool, `COPY ... TO 'out.parquet'` is simpler and needs no Blood code.
+
+```blood
+namespace to_arrow
+
+@derive(sql.Row, Copy)
+struct Reading {
+    id: i64,
+    celsius: f64,
+}
+
+fn schema() -> arrow.Schema {
+    let fields: Vec<arrow.Field> = [
+        arrow.Field.new("id", arrow.DataType.Int64, false),
+        arrow.Field.new("celsius", arrow.DataType.Float64, false),
+    ]
+    arrow.Schema.new(move fields)
+}
+
+/// The rows of `query` as one Arrow record batch.
+fn read_batch(query: str) -> arrow.RecordBatch needs { czernina.Duckdb } fails { sql.Error, arrow.Error } {
+    let ids = arrow.Int64Builder.new()
+    let temps = arrow.Float64Builder.new()
+    let _ = czernina.for_each(query, [], |r: Reading| {
+        ids.append(r.id)
+        temps.append(r.celsius)
+    })?
+    let columns: Vec<arrow.Array> = [ids.finish(), temps.finish()]
+    arrow.RecordBatch.new(schema(), move columns)?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { czernina.Sys } {
+        try {
+            provide { czernina.Memory } {
+                let batch = read_batch("SELECT i AS id, i / 10.0::DOUBLE AS celsius FROM range(1000) t(i)")?
+                std.sys.Stdio.write_out("${batch.num_rows()} rows, ${batch.num_columns()} columns\n")?
+
+                // The bytes of an Arrow IPC file, ready to write or send.
+                let writer = arrow.FileWriter.new(schema())?
+                writer.write_batch(batch)?
+                let file = writer.finish()?
+                std.sys.Stdio.write_out("IPC file: ${file.len() > 0}\n")?
+            }
+            0
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("to_arrow failed: ${czernina.error_message()}")
+                1
+            }
+        }
+    }
+}
+```
+
 ## Files and command-line arguments
 
 DuckDB reads and writes CSV, JSON and Parquet itself. **Bind paths with `?`**, never paste them into

@@ -12,7 +12,7 @@ Apple Silicon (macOS 15) and Linux x86_64 and arm64, all in CI. DuckDB 1.x does 
 1. Install `libduckdb` where the linker looks:
 
    ```sh
-   curl -fsSLO https://raw.githubusercontent.com/immannino/czernina/v0.5.2/scripts/install-duckdb.sh
+   curl -fsSLO https://raw.githubusercontent.com/immannino/czernina/v0.5.3/scripts/install-duckdb.sh
    sh install-duckdb.sh
    ```
 
@@ -28,7 +28,7 @@ Apple Silicon (macOS 15) and Linux x86_64 and arm64, all in CI. DuckDB 1.x does 
 
    ```sh
    blood pkg add sql --caps Clock
-   blood pkg add github:immannino/czernina@v0.5.2 --caps Clock --allow-ffi
+   blood pkg add github:immannino/czernina@v0.5.3 --caps Clock --allow-ffi
    ```
 
 `--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
@@ -246,6 +246,9 @@ why.
 
 `sum` over integers returns a `HUGEINT`, which arrives as `Int` when it fits.
 
+To read these into your own types, implement `sql.FromVal`: the [guide](GUIDE.md#your-own-field-types)
+does it for exact decimals and for lists.
+
 For nested values, let DuckDB convert them in the query:
 
 - **Best:** select the parts you need, such as `s.id` or `tags[1]`, or `unnest` a list into rows.
@@ -267,7 +270,8 @@ For nested values, let DuckDB convert them in the query:
   `sql.Error.Busy`.
 - **One statement per query.** Use `sql.exec_script` for several.
 - **`sql` queries copy the whole result** into `sql.Rows`. Use [`for_each`](#large-results) for
-  large ones. There is no Arrow yet.
+  large ones. There are no native Arrow reads; the
+  [guide](GUIDE.md#arrow) builds Arrow batches from rows.
 - **`sql.Error.Syntax { at }` is always `0`.** It also covers unknown tables and columns.
 
 ## Security

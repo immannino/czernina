@@ -2,6 +2,11 @@
 
 Versions before 1.0: a minor version may break something, a patch version does not.
 
+## 0.5.3
+
+- `GUIDE.md` shows how to read exact decimals, lists and structs into your own types, work with
+  dates and timestamps, and build Arrow batches. No library code changed.
+
 ## 0.5.2
 
 - Added `czernina.error_message()`: DuckDB's latest message on this thread, readable after the
