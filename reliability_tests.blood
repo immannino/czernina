@@ -76,3 +76,47 @@ test "an append that times out inside a transaction stops it committing" {
         assert sql.scalar<i64>("SELECT count(*) FROM big", [])? == 0
     }
 }
+
+/// Fail inside a layer, and leave it before anyone reads the message.
+priv fn fail_and_leave(query: str) -> Option<sql.Error> needs { Sys } {
+    let done: Result<(), sql.Error> = try {
+        provide { Memory } {
+            let _ = sql.exec(query, [])?
+        }
+    }
+    failure(move done)
+}
+
+test "error_message outlives the database that failed" {
+    provide { Sys } {
+        assert fail_and_leave("SELECT * FROM nowhere") != .None
+        assert error_message().contains("nowhere")
+        assert fail_and_leave("SELECT * FROM elsewhere") != .None
+        assert error_message().contains("elsewhere")
+    }
+}
+
+test "error_message keeps why a transaction failed after its rollback" {
+    provide { Sys } {
+        let done: Result<(), sql.Error> = try {
+            provide { Memory } {
+                sql.tx(|mut tx: sql.Tx| {
+                    let _ = tx.exec(sql"SELECT * FROM missing_table")?
+                })?
+            }
+        }
+        assert failure(move done) != .None
+        assert error_message().contains("missing_table")
+    }
+}
+
+test "error_message says why a database could not be opened" {
+    provide { Sys } {
+        let done: Result<(), sql.Error> = try {
+            provide { Open("/no/such/directory/at/all.duckdb") } { let _ = sql.exec("SELECT 1", [])? }
+        }
+        assert failure(move done) != .None
+        assert error_message() == open_error()
+        assert error_message() != ""
+    }
+}

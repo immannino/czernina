@@ -79,12 +79,12 @@ INSTALL = tabs("install", [
     ("terminal", command(
         "brew install duckdb\n"
         "blood pkg add sql --caps Clock\n"
-        "blood pkg add github:immannino/czernina@v0.5.1 --caps Clock --allow-ffi")),
-    ("agent", command(f"Add Czernina from {REPO} to this Blood project and read its README.")),
+        "blood pkg add github:immannino/czernina@v0.5.2 --caps Clock --allow-ffi")),
+    ("agent", command(f"Add Czernina from {REPO} to this Blood project and read its GUIDE.md.")),
     ("package.blood", command(
         'deps: [\n'
         '    Dep { name: "sql", source: .Blood, caps: [.Clock] }\n'
-        '    Dep { name: "czernina", source: .Git { url: "' + REPO + '.git", tag: "v0.5.1" },\n'
+        '    Dep { name: "czernina", source: .Git { url: "' + REPO + '.git", tag: "v0.5.2" },\n'
         '          caps: [.Clock], allow_ffi: true }\n'
         ']')),
 ])
@@ -97,3 +97,9 @@ page = re.sub(r"<!--[\s\S]*?-->\n?", "", page)
 page = page.replace("{{INSTALL}}", INSTALL).replace("{{EXAMPLES}}", SAMPLES).replace("{{REPO}}", REPO)
 (HERE / "index.html").write_text(page)
 print(f"wrote {HERE / 'index.html'} ({len(page)} bytes)")
+
+# The app guide as plain text, for coding agents. Its links are relative to the repository.
+guide = (HERE.parent / "GUIDE.md").read_text()
+guide = guide.replace("](README.md", f"]({REPO}/blob/main/README.md").replace("](examples/", f"]({REPO}/blob/main/examples/")
+guide = re.sub(r"<!-- docs:.*?-->\n", "", guide, flags=re.S)
+(HERE / "llms.txt").write_text(guide)

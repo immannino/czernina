@@ -42,17 +42,34 @@ pub struct Options {
     pub query_timeout_ms: u64 = 0,
 }
 
+/// DuckDB's message for the most recent failure of a Czernina database on this thread, or `""`.
+/// Unlike `Duckdb.last_error`, it can be read after the `provide` block has closed, so one `catch`
+/// around a program can report what went wrong.
+///
+/// A `sql.Error` that did not come from DuckDB, such as `Decode` for a column that does not fit
+/// your struct, leaves the earlier message in place.
+pub fn error_message() -> str needs { Sys } {
+    let len = Sys.czk_thread_error_len().to_u64()
+    let out = zeroed(len)
+    let n = Sys.czk_thread_error_copy(mut out.slice_mut(0, len)).to_u64()
+    utf8_message(out.view_of()[0..n])
+}
+
+priv fn utf8_message(bytes: [u8]) -> str {
+    try {
+        std.bytes.to_str(bytes)?
+    } catch {
+        std.Malformed { .. } => "DuckDB error message was not valid UTF-8",
+    }
+}
+
 /// Why the last `Open`, `OpenWith` or `Memory` on this thread failed, or `""`. A layer that fails
 /// to open provides no `Duckdb` to ask.
 pub fn open_error() -> str needs { Sys } {
     let len = Sys.czk_open_error_len().to_u64()
     let out = zeroed(len)
     let n = Sys.czk_open_error_copy(mut out.slice_mut(0, len)).to_u64()
-    try {
-        std.bytes.to_str(out.view_of()[0..n])?
-    } catch {
-        std.Malformed { .. } => "DuckDB error message was not valid UTF-8",
-    }
+    utf8_message(out.view_of()[0..n])
 }
 
 priv fn conn_open_with(path: str, options: Options) -> Conn needs { Sys } fails { sql.Error } {

@@ -4,6 +4,8 @@ namespace czernina
 /// The shim's C functions. Every operation is private: the layers in this package are the only way in.
 pub shareable extern service Sys {
     priv fn czk_open(path: [u8], settings: [u8], timeout_ms: u64) -> u64 = "czk_open";
+    priv fn czk_thread_error_len() -> std.ffi.CSize = "czk_thread_error_len";
+    priv fn czk_thread_error_copy(mut out: [u8]) -> std.ffi.CSize = "czk_thread_error_copy";
     priv fn czk_open_error_len() -> std.ffi.CSize = "czk_open_error_len";
     priv fn czk_open_error_copy(mut out: [u8]) -> std.ffi.CSize = "czk_open_error_copy";
     priv fn czk_close(db: u64) = "czk_close";

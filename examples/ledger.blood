@@ -28,28 +28,30 @@ fn transfer(from: str, to: str, amount: i64) needs { sql.Db } fails { sql.Error 
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    try {
-        provide { czernina.Sys, czernina.Open("ledger.duckdb") } {
-            let applied = sql.migrate(migrations().view_of())?
-            std.sys.Stdio.write_out("applied $applied migration(s)\n")?
+    provide { czernina.Sys } {
+        try {
+            provide { czernina.Open("ledger.duckdb") } {
+                let applied = sql.migrate(migrations().view_of())?
+                std.sys.Stdio.write_out("applied $applied migration(s)\n")?
 
-            // The file is kept between runs, so in time Ada cannot cover the first transfer either.
-            for amount in [30i64, 1_000] {
-                let moved: Result<(), sql.Error> = try transfer("Ada", "Grace", amount)
-                if moved.is_err() {
-                    std.sys.Stdio.write_out("refused to move $amount: ${czernina.Duckdb.last_error()}\n")?
+                // The file is kept between runs, so in time Ada cannot cover the first transfer either.
+                for amount in [30i64, 1_000] {
+                    let moved: Result<(), sql.Error> = try transfer("Ada", "Grace", amount)
+                    if moved.is_err() {
+                        std.sys.Stdio.write_out("refused to move $amount: ${czernina.Duckdb.last_error()}\n")?
+                    }
+                }
+
+                for a in sql.query_as<Account>("SELECT owner, balance FROM accounts ORDER BY owner", [])? {
+                    std.sys.Stdio.write_out("${a.owner}: ${a.balance}\n")?
                 }
             }
-
-            for a in sql.query_as<Account>("SELECT owner, balance FROM accounts ORDER BY owner", [])? {
-                std.sys.Stdio.write_out("${a.owner}: ${a.balance}\n")?
+            0
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("ledger: failed: ${czernina.error_message()}")
+                1
             }
-        }
-        0
-    } catch {
-        e => {
-            std.sys.Stdio.eprintln("ledger: failed")
-            1
         }
     }
 }

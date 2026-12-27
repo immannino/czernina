@@ -11,6 +11,7 @@ How to follow Blood and DuckDB releases, and what must be true before a release.
 
 | Czernina | Blood | DuckDB |
 |---|---|---|
+| 0.5.2 | 0.0.25 | 2.0.1 |
 | 0.5.1 | 0.0.25 | 2.0.1 |
 | 0.5.0 | 0.0.25; 0.0.24 | 2.0.1 |
 | 0.4.0 | 0.0.24 | 2.0.1 |
@@ -76,7 +77,7 @@ workflows off after 60 days without repository activity; turn it back on from th
 
 ## Release checklist
 
-- [ ] CI is green on `main`.
+- [ ] CI is green on `main`. It compiles and runs the programs in `README.md` and `GUIDE.md`.
 - [ ] `version` in `package.blood`, install commands in `README.md` and `site/build.py`, and the
       compatibility table all name the new version. Run `python3 site/build.py`.
 - [ ] `git tag vX.Y.Z && git push origin vX.Y.Z`, then a GitHub release that states the Blood and
