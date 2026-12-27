@@ -22,15 +22,18 @@ struct Sales {
     total: i64,
 }
 
+/// Helpers ask for the database they are given. They do not open one.
+fn add_order(city: str, amount: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("INSERT INTO orders VALUES (?, ?)", [sql.text(city), sql.int(amount)])?
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio } {
     provide { czernina.Sys } {
         try {
             provide { czernina.Memory } {
                 sql.exec_script("CREATE TABLE orders(city VARCHAR, amount BIGINT)")?
-                let _ = sql.exec("INSERT INTO orders VALUES (?, ?)", [sql.text("Gdańsk"), sql.int(40)])?
-
-                let city = "Gdańsk"
-                let _ = sql.exec("INSERT INTO orders VALUES (?, ?)", [sql.text(city), sql.int(2)])?
+                add_order("Gdańsk", 40)?
+                add_order("Gdańsk", 2)?
 
                 let query = "SELECT city, sum(amount) AS total FROM orders GROUP BY city"
                 for row in sql.query_as<Sales>(query, [])? {
@@ -51,6 +54,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 ```
 
 Fields of a `@derive(sql.Row)` struct are matched to columns by name.
+
+Open the database in `main`, and give helpers `needs { sql.Db }`, plus `czernina.Duckdb` for
+`append` and `for_each`. A helper that opens a database itself needs
+[one more line](#workers-and-helper-functions).
 
 ## Writing: transactions, duplicates, bulk loads
 
@@ -196,7 +203,8 @@ false` to stop SQL from touching other files or the network. Turn that off for S
 
 ## Money, dates and references
 
-`DECIMAL` and `DATE` go in as text and come out as `str`. Keep sums in SQL, where they stay exact.
+`DECIMAL` and `DATE` go in as text and come out as `str`. Sums and products of decimals stay exact
+in SQL, but **`/` gives a `DOUBLE`**. To divide money exactly, work in whole cents with `//`.
 
 ```blood
 namespace money
@@ -249,6 +257,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     .Err(.ForeignKeyViolation) => std.sys.Stdio.write_out("no such customer\n")?,
                     _ => std.sys.Stdio.write_out("unexpected\n")?,
                 }
+
+                // 7 days of a 31-day month at 19.90, rounded half up, in cents. No floating point.
+                let cents = sql.scalar<i64>("SELECT (CAST(19.90 * 100 AS BIGINT) * 7 * 2 + 31) // (31 * 2)", [])?
+                let dividing = sql.scalar<str>("SELECT typeof(19.90 / 31)", [])?
+                std.sys.Stdio.write_out("prorated: $cents cents; / gives $dividing\n")?
 
                 let query = "SELECT customer, sum(amount) AS total, max(placed) AS latest FROM orders GROUP BY customer"
                 for s in sql.query_as<Spend>(query, [])? {
@@ -352,6 +365,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let cook: Option<Cook> = try std.json.decode<Cook>(json)
                 let Option.Some(chef) = cook else { fail sql.Error.Decode }
 
+                // Writing a list: bind it as JSON text and cast it back.
+                let features: Vec<str> = ["soup", "duck"]
+                sql.exec_script("CREATE TABLE menus(features VARCHAR[])")?
+                let _ = sql.exec("INSERT INTO menus VALUES (CAST(CAST(? AS JSON) AS VARCHAR[]))", [sql.text(std.json.encode(features))])?
+                let second = sql.scalar<str>("SELECT features[2] FROM menus", [])?
+                std.sys.Stdio.write_out("second feature: $second\n")?
+
                 // A timestamp as microseconds since 1970, and back.
                 let at = sql.scalar<i64>("SELECT epoch_us(TIMESTAMP '2026-03-01 12:30:00')", [])?
                 let back = sql.scalar<str>("SELECT CAST(make_timestamp(?) AS VARCHAR)", [sql.int(at)])?
@@ -374,7 +394,8 @@ A `TIMESTAMP` is easiest as a number: select `epoch_us(at)` into an `i64`, and b
 ## Arrow
 
 Czernina has no native Arrow reads. Blood's `arrow` package builds Arrow arrays and writes Arrow
-files, so fill its builders from `for_each`. Add it with `blood pkg add arrow`. To hand data to
+files, so fill its builders from `for_each`. It has no decimal builder, so send amounts as text or
+whole cents. Add it with `blood pkg add arrow`. To hand data to
 another tool, `COPY ... TO 'out.parquet'` is simpler and needs no Blood code.
 
 ```blood

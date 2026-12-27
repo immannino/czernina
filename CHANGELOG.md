@@ -5,7 +5,8 @@ Versions before 1.0: a minor version may break something, a patch version does n
 ## 0.5.3
 
 - `GUIDE.md` shows how to read exact decimals, lists and structs into your own types, work with
-  dates and timestamps, and build Arrow batches. No library code changed.
+  dates and timestamps, divide money exactly, write lists, split a program into helpers, and build
+  Arrow batches. No library code changed.
 
 ## 0.5.2
 
