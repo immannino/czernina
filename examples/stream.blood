@@ -8,21 +8,23 @@ struct Reading {
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    try {
-        provide { czernina.Sys, czernina.Memory } {
-            let hot: u64 = 0
-            let readings = czernina.for_each(
-                "SELECT i AS id, (i % 400) / 10.0 AS celsius FROM range(5000000) t(i)",
-                [],
-                |reading: Reading| { if reading.celsius > 39.0 { hot = hot + 1 } },
-            )?
-            std.sys.Stdio.write_out("$hot of $readings readings were over 39 degrees\n")?
-        }
-        0
-    } catch {
-        e => {
-            std.sys.Stdio.eprintln("stream: failed")
-            1
+    provide { czernina.Sys } {
+        try {
+            provide { czernina.Memory } {
+                let hot: u64 = 0
+                let readings = czernina.for_each(
+                    "SELECT i AS id, (i % 400) / 10.0 AS celsius FROM range(5000000) t(i)",
+                    [],
+                    |reading: Reading| { if reading.celsius > 39.0 { hot = hot + 1 } },
+                )?
+                std.sys.Stdio.write_out("$hot of $readings readings were over 39 degrees\n")?
+            }
+            0
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("stream: failed: ${czernina.error_message()}")
+                1
+            }
         }
     }
 }

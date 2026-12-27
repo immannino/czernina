@@ -115,6 +115,8 @@ footer { margin-top: 90px; border-top: 1px solid var(--line); padding: 26px 0 60
   <a href="#install">install</a>
   <a href="#examples">examples</a>
   <a href="#types">types</a>
+  <a href="api.html">api</a>
+  <a href="changelog.html">changelog</a>
   <a href="https://github.com/immannino/czernina">github ↗</a>
 </header>
 
@@ -133,9 +135,9 @@ footer { margin-top: 90px; border-top: 1px solid var(--line); padding: 26px 0 60
     <p class="note"><em>early software for a pre-alpha language.</em> tested with Blood 0.0.25 and DuckDB 2.0.1 on Apple Silicon and Linux.</p>
     <div class="tabs" role="tablist"><button role="tab" id="install-t0" aria-controls="install-p0" aria-selected="true" tabindex="0">terminal</button><button role="tab" id="install-t1" aria-controls="install-p1" aria-selected="false" tabindex="-1">agent</button><button role="tab" id="install-t2" aria-controls="install-p2" aria-selected="false" tabindex="-1">package.blood</button></div><div role="tabpanel" id="install-p0" aria-labelledby="install-t0"><div class="cmd"><pre><code>brew install duckdb
 blood pkg add sql --caps Clock
-blood pkg add github:immannino/czernina@v0.5.1 --caps Clock --allow-ffi</code></pre><button class="copy" type="button">copy</button></div></div><div role="tabpanel" id="install-p1" aria-labelledby="install-t1" hidden><div class="cmd"><pre><code>Add Czernina from https://github.com/immannino/czernina to this Blood project and read its README.</code></pre><button class="copy" type="button">copy</button></div></div><div role="tabpanel" id="install-p2" aria-labelledby="install-t2" hidden><div class="cmd"><pre><code>deps: [
+blood pkg add github:immannino/czernina@v0.5.2 --caps Clock --allow-ffi</code></pre><button class="copy" type="button">copy</button></div></div><div role="tabpanel" id="install-p1" aria-labelledby="install-t1" hidden><div class="cmd"><pre><code>Add Czernina from https://github.com/immannino/czernina to this Blood project and read its GUIDE.md.</code></pre><button class="copy" type="button">copy</button></div></div><div role="tabpanel" id="install-p2" aria-labelledby="install-t2" hidden><div class="cmd"><pre><code>deps: [
     Dep { name: "sql", source: .Blood, caps: [.Clock] }
-    Dep { name: "czernina", source: .Git { url: "https://github.com/immannino/czernina.git", tag: "v0.5.1" },
+    Dep { name: "czernina", source: .Git { url: "https://github.com/immannino/czernina.git", tag: "v0.5.2" },
           caps: [.Clock], allow_ffi: true }
 ]</code></pre><button class="copy" type="button">copy</button></div></div>
     <p class="note" style="margin:10px 0 0;font-size:13px">Intel Homebrew on an Apple Silicon Mac? it won't link; <a href="https://github.com/immannino/czernina#install">see the docs</a>.</p>
@@ -191,27 +193,29 @@ blood pkg add github:immannino/czernina@v0.5.1 --caps Clock --allow-ffi</code></
 }
 
 <span class="k">pub</span> <span class="k">fn</span> main() -&gt; <span class="t">u8</span> <span class="k">needs</span> { std.sys.Stdio } {
-    <span class="k">try</span> {
-        <span class="k">provide</span> { czernina.Sys, czernina.Memory } {
-            sql.exec_script(<span class="s">"""
-                CREATE TABLE orders AS
-                SELECT CASE WHEN i % 2 = 0 THEN 'Kraków' ELSE 'Gdańsk' END AS city, i AS amount
-                FROM range(1000) t(i)
-                """</span>)?
-            <span class="k">let</span> query = <span class="s">"""
-                SELECT city, sum(amount) AS total FROM orders
-                WHERE amount &gt;= ?
-                GROUP BY city ORDER BY total DESC
-                """</span>
-            <span class="k">for</span> row <span class="k">in</span> sql.query_as&lt;Sales&gt;(query, [sql.int(<span class="n">500</span>)])? {
-                std.sys.Stdio.write_out(<span class="s">"${row.city}: ${row.total}\n"</span>)?
+    <span class="k">provide</span> { czernina.Sys } {
+        <span class="k">try</span> {
+            <span class="k">provide</span> { czernina.Memory } {
+                sql.exec_script(<span class="s">"""
+                    CREATE TABLE orders AS
+                    SELECT CASE WHEN i % 2 = 0 THEN 'Kraków' ELSE 'Gdańsk' END AS city, i AS amount
+                    FROM range(1000) t(i)
+                    """</span>)?
+                <span class="k">let</span> query = <span class="s">"""
+                    SELECT city, sum(amount) AS total FROM orders
+                    WHERE amount &gt;= ?
+                    GROUP BY city ORDER BY total DESC
+                    """</span>
+                <span class="k">for</span> row <span class="k">in</span> sql.query_as&lt;Sales&gt;(query, [sql.int(<span class="n">500</span>)])? {
+                    std.sys.Stdio.write_out(<span class="s">"${row.city}: ${row.total}\n"</span>)?
+                }
             }
-        }
-        <span class="n">0</span>
-    } <span class="k">catch</span> {
-        e =&gt; {
-            std.sys.Stdio.eprintln(<span class="s">"quickstart: failed"</span>)
-            <span class="n">1</span>
+            <span class="n">0</span>
+        } <span class="k">catch</span> {
+            _ =&gt; {
+                std.sys.Stdio.eprintln(<span class="s">"quickstart: failed: ${czernina.error_message()}"</span>)
+                <span class="n">1</span>
+            }
         }
     }
 }</code></pre><pre class="out" aria-label="output"><code>Gdańsk: 187500
@@ -225,26 +229,28 @@ Kraków: 187250</code></pre></div><div role="tabpanel" id="ex-p1" aria-labelledb
 }
 
 <span class="k">pub</span> <span class="k">fn</span> main() -&gt; <span class="t">u8</span> <span class="k">needs</span> { std.sys.Stdio } {
-    <span class="k">try</span> {
-        <span class="k">provide</span> { czernina.Sys, czernina.Memory } {
-            sql.exec_script(<span class="s">"""
-                CREATE VIEW by_dish AS
-                SELECT dish, sum(quantity) AS portions, sum(quantity * price)::DECIMAL(10, 2) AS revenue
-                FROM read_csv('data/orders.csv')
-                GROUP BY dish
-                """</span>)?
-            <span class="k">for</span> d <span class="k">in</span> sql.query_as&lt;Dish&gt;(<span class="s">"SELECT * FROM by_dish ORDER BY revenue DESC"</span>, [])? {
-                std.sys.Stdio.write_out(<span class="s">"${d.dish}: ${d.portions} portions, ${d.revenue}\n"</span>)?
+    <span class="k">provide</span> { czernina.Sys } {
+        <span class="k">try</span> {
+            <span class="k">provide</span> { czernina.Memory } {
+                sql.exec_script(<span class="s">"""
+                    CREATE VIEW by_dish AS
+                    SELECT dish, sum(quantity) AS portions, sum(quantity * price)::DECIMAL(10, 2) AS revenue
+                    FROM read_csv('data/orders.csv')
+                    GROUP BY dish
+                    """</span>)?
+                <span class="k">for</span> d <span class="k">in</span> sql.query_as&lt;Dish&gt;(<span class="s">"SELECT * FROM by_dish ORDER BY revenue DESC"</span>, [])? {
+                    std.sys.Stdio.write_out(<span class="s">"${d.dish}: ${d.portions} portions, ${d.revenue}\n"</span>)?
+                }
+                sql.exec_script(<span class="s">"COPY by_dish TO 'by_dish.parquet'"</span>)?
+                <span class="k">let</span> saved = sql.scalar&lt;<span class="t">i64</span>&gt;(<span class="s">"SELECT count(*) FROM 'by_dish.parquet'"</span>, [])?
+                std.sys.Stdio.write_out(<span class="s">"wrote $saved rows to by_dish.parquet\n"</span>)?
             }
-            sql.exec_script(<span class="s">"COPY by_dish TO 'by_dish.parquet'"</span>)?
-            <span class="k">let</span> saved = sql.scalar&lt;<span class="t">i64</span>&gt;(<span class="s">"SELECT count(*) FROM 'by_dish.parquet'"</span>, [])?
-            std.sys.Stdio.write_out(<span class="s">"wrote $saved rows to by_dish.parquet\n"</span>)?
-        }
-        <span class="n">0</span>
-    } <span class="k">catch</span> {
-        e =&gt; {
-            std.sys.Stdio.eprintln(<span class="s">"analytics: failed (run it from the examples folder)"</span>)
-            <span class="n">1</span>
+            <span class="n">0</span>
+        } <span class="k">catch</span> {
+            _ =&gt; {
+                std.sys.Stdio.eprintln(<span class="s">"analytics: failed (run it from the examples folder): ${czernina.error_message()}"</span>)
+                <span class="n">1</span>
+            }
         }
     }
 }</code></pre><pre class="out" aria-label="output"><code>pierogi: 9 portions, 220.50
@@ -278,28 +284,30 @@ wrote 3 rows to by_dish.parquet</code></pre></div><div role="tabpanel" id="ex-p2
 }
 
 <span class="k">pub</span> <span class="k">fn</span> main() -&gt; <span class="t">u8</span> <span class="k">needs</span> { std.sys.Stdio } {
-    <span class="k">try</span> {
-        <span class="k">provide</span> { czernina.Sys, czernina.Open(<span class="s">"ledger.duckdb"</span>) } {
-            <span class="k">let</span> applied = sql.migrate(migrations().view_of())?
-            std.sys.Stdio.write_out(<span class="s">"applied $applied migration(s)\n"</span>)?
+    <span class="k">provide</span> { czernina.Sys } {
+        <span class="k">try</span> {
+            <span class="k">provide</span> { czernina.Open(<span class="s">"ledger.duckdb"</span>) } {
+                <span class="k">let</span> applied = sql.migrate(migrations().view_of())?
+                std.sys.Stdio.write_out(<span class="s">"applied $applied migration(s)\n"</span>)?
 
-            <span class="c">// The file is kept between runs, so in time Ada cannot cover the first transfer either.</span>
-            <span class="k">for</span> amount <span class="k">in</span> [30i64, <span class="n">1_000</span>] {
-                <span class="k">let</span> moved: <span class="t">Result</span>&lt;(), <span class="t">sql.Error</span>&gt; = <span class="k">try</span> transfer(<span class="s">"Ada"</span>, <span class="s">"Grace"</span>, amount)
-                <span class="k">if</span> moved.is_err() {
-                    std.sys.Stdio.write_out(<span class="s">"refused to move $amount: ${czernina.Duckdb.last_error()}\n"</span>)?
+                <span class="c">// The file is kept between runs, so in time Ada cannot cover the first transfer either.</span>
+                <span class="k">for</span> amount <span class="k">in</span> [30i64, <span class="n">1_000</span>] {
+                    <span class="k">let</span> moved: <span class="t">Result</span>&lt;(), <span class="t">sql.Error</span>&gt; = <span class="k">try</span> transfer(<span class="s">"Ada"</span>, <span class="s">"Grace"</span>, amount)
+                    <span class="k">if</span> moved.is_err() {
+                        std.sys.Stdio.write_out(<span class="s">"refused to move $amount: ${czernina.Duckdb.last_error()}\n"</span>)?
+                    }
+                }
+
+                <span class="k">for</span> a <span class="k">in</span> sql.query_as&lt;Account&gt;(<span class="s">"SELECT owner, balance FROM accounts ORDER BY owner"</span>, [])? {
+                    std.sys.Stdio.write_out(<span class="s">"${a.owner}: ${a.balance}\n"</span>)?
                 }
             }
-
-            <span class="k">for</span> a <span class="k">in</span> sql.query_as&lt;Account&gt;(<span class="s">"SELECT owner, balance FROM accounts ORDER BY owner"</span>, [])? {
-                std.sys.Stdio.write_out(<span class="s">"${a.owner}: ${a.balance}\n"</span>)?
+            <span class="n">0</span>
+        } <span class="k">catch</span> {
+            _ =&gt; {
+                std.sys.Stdio.eprintln(<span class="s">"ledger: failed: ${czernina.error_message()}"</span>)
+                <span class="n">1</span>
             }
-        }
-        <span class="n">0</span>
-    } <span class="k">catch</span> {
-        e =&gt; {
-            std.sys.Stdio.eprintln(<span class="s">"ledger: failed"</span>)
-            <span class="n">1</span>
         }
     }
 }</code></pre><pre class="out" aria-label="output"><code>applied 1 migration(s)
@@ -328,18 +336,20 @@ Grace: 80</code></pre></div><div role="tabpanel" id="ex-p3" aria-labelledby="ex-
 }
 
 <span class="k">pub</span> <span class="k">fn</span> main() -&gt; <span class="t">u8</span> <span class="k">needs</span> { std.sys.Stdio } {
-    <span class="k">try</span> {
-        <span class="k">provide</span> { czernina.Sys, czernina.Memory } {
-            sql.exec_script(<span class="s">"CREATE TABLE ducks(name VARCHAR PRIMARY KEY)"</span>)?
-            attempt(<span class="s">"INSERT INTO ducks VALUES ('Mallory')"</span>)?
-            attempt(<span class="s">"INSERT INTO ducks VALUES ('Mallory')"</span>)?
-            attempt(<span class="s">"SELECT * FROM geese"</span>)?
-        }
-        <span class="n">0</span>
-    } <span class="k">catch</span> {
-        e =&gt; {
-            std.sys.Stdio.eprintln(<span class="s">"errors: failed"</span>)
-            <span class="n">1</span>
+    <span class="k">provide</span> { czernina.Sys } {
+        <span class="k">try</span> {
+            <span class="k">provide</span> { czernina.Memory } {
+                sql.exec_script(<span class="s">"CREATE TABLE ducks(name VARCHAR PRIMARY KEY)"</span>)?
+                attempt(<span class="s">"INSERT INTO ducks VALUES ('Mallory')"</span>)?
+                attempt(<span class="s">"INSERT INTO ducks VALUES ('Mallory')"</span>)?
+                attempt(<span class="s">"SELECT * FROM geese"</span>)?
+            }
+            <span class="n">0</span>
+        } <span class="k">catch</span> {
+            _ =&gt; {
+                std.sys.Stdio.eprintln(<span class="s">"errors: failed: ${czernina.error_message()}"</span>)
+                <span class="n">1</span>
+            }
         }
     }
 }</code></pre><pre class="out" aria-label="output"><code>ok, 1 row(s)

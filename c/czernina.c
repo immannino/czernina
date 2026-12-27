@@ -96,11 +96,25 @@ static size_t copy_out(const char *src, size_t len, uint8_t *out, size_t cap) {
     return n;
 }
 
+/* The last failure on this thread, readable after its database has closed. */
+static __thread char thread_error[4096];
+
+static void remember(const char *message) {
+    size_t n = strlen(message);
+    if (n >= sizeof thread_error) {
+        n = sizeof thread_error - 1;
+        while (n > 0 && ((unsigned char)message[n] & 0xC0) == 0x80) n--; /* whole characters only */
+    }
+    memcpy(thread_error, message, n);
+    thread_error[n] = 0;
+}
+
 static void fail(czk_call *c, int kind, const char *message) {
     if (c->err_kind != CZK_OK) return;
     c->err_kind = kind;
     free(c->err);
     c->err = strdup(message ? message : "unknown DuckDB error");
+    remember(c->err ? c->err : "");
     pthread_mutex_lock(&c->db->lock);
     free(c->db->last_error);
     c->db->last_error = strdup(c->err ? c->err : "");
@@ -253,6 +267,7 @@ static __thread char open_error[1024];
 
 static void set_open_error(const char *message) {
     snprintf(open_error, sizeof open_error, "%s", message ? message : "DuckDB could not open the database");
+    remember(open_error);
 }
 
 /* `settings` is a run of NUL-terminated name, value pairs. */
@@ -266,6 +281,7 @@ static int apply_settings(duckdb_config config, const uint8_t *settings, size_t 
         if (!nul) return 0;
         if (duckdb_set_config(config, name, value) != DuckDBSuccess) {
             snprintf(open_error, sizeof open_error, "invalid value for setting %s: %s", name, value);
+            remember(open_error);
             return 0;
         }
         p = nul + 1;
@@ -330,6 +346,12 @@ fail_alloc:
     return 0;
 }
 
+size_t czk_thread_error_len(void) { return strlen(thread_error); }
+
+size_t czk_thread_error_copy(uint8_t *out, size_t cap) {
+    return copy_out(thread_error, strlen(thread_error), out, cap);
+}
+
 size_t czk_open_error_len(void) { return strlen(open_error); }
 
 size_t czk_open_error_copy(uint8_t *out, size_t cap) { return copy_out(open_error, strlen(open_error), out, cap); }
@@ -383,6 +405,7 @@ size_t czk_last_error_copy(uint64_t h, uint8_t *out, size_t cap) {
 void czk_note(uint64_t h, const uint8_t *message, size_t len) {
     czk_db *db = DB(h);
     char *copy = copy_str(message, len);
+    if (copy) remember(copy);
     pthread_mutex_lock(&db->lock);
     free(db->last_error);
     db->last_error = copy;
@@ -493,11 +516,37 @@ void czk_bind_blob(uint64_t h, uint64_t i, const uint8_t *p, size_t len) {
 
 /* ---- execution ---------------------------------------------------------- */
 
+/* Statements run as prepared statements, so DuckDB calls a refused write an "EXECUTE". Say
+ * which statement it was. */
+static void fail_execution(czk_call *c, int kind, const char *message) {
+    const char *generic = "of type \"EXECUTE\"";
+    const char *at = c->stmt && message ? strstr(message, generic) : NULL;
+    const char *name = NULL;
+    if (at) {
+        switch (duckdb_prepared_statement_type(c->stmt)) {
+        case DUCKDB_STATEMENT_TYPE_INSERT: name = "INSERT"; break;
+        case DUCKDB_STATEMENT_TYPE_UPDATE: name = "UPDATE"; break;
+        case DUCKDB_STATEMENT_TYPE_DELETE: name = "DELETE"; break;
+        case DUCKDB_STATEMENT_TYPE_CREATE: name = "CREATE"; break;
+        case DUCKDB_STATEMENT_TYPE_ALTER: name = "ALTER"; break;
+        case DUCKDB_STATEMENT_TYPE_DROP: name = "DROP"; break;
+        default: break;
+        }
+    }
+    if (!name) {
+        fail(c, kind, message);
+        return;
+    }
+    char better[1024];
+    snprintf(better, sizeof better, "%.*sof type \"%s\"%s", (int)(at - message), message, name, at + strlen(generic));
+    fail(c, kind, better);
+}
+
 static void take_result(czk_call *c, duckdb_state state) {
     c->has_result = 1;
     if (state != DuckDBSuccess) {
         const char *m = duckdb_result_error(&c->result);
-        fail(c, kind_from_type(duckdb_result_error_type(&c->result), m), m);
+        fail_execution(c, kind_from_type(duckdb_result_error_type(&c->result), m), m);
         return;
     }
     c->has_rows = duckdb_result_return_type(c->result) == DUCKDB_RESULT_TYPE_QUERY_RESULT;

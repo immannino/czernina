@@ -23,7 +23,7 @@ jobs:
       - id: compare
         run: |
           pinned_blood=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' workspace.blood)
-          pinned_duckdb=$(sed -n 's/^DUCKDB_VERSION=//p' .github/scripts/setup.sh)
+          pinned_duckdb=$(sed -n 's/^DUCKDB_VERSION=//p' scripts/install-duckdb.sh)
           blood=$(gh release view -R anomalyco/blood --json tagName -q .tagName)
           duckdb=$(gh release view -R duckdb/duckdb --json tagName -q .tagName)
           blood=${blood#v} duckdb=${duckdb#v}

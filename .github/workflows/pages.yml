@@ -3,7 +3,7 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: ["site/**", "examples/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", "examples/**", ".github/workflows/pages.yml", "*.blood", "*.md"]
   workflow_dispatch:
 
 permissions:

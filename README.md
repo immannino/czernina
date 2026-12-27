@@ -9,27 +9,35 @@ Apple Silicon (macOS 15) and Linux x86_64 and arm64, all in CI. DuckDB 1.x does 
 
 ## Install
 
-1. Install `libduckdb` where the linker looks, `/opt/homebrew` or `/usr/local`:
+1. Install `libduckdb` where the linker looks:
 
-   - macOS: `brew install duckdb`. Check that `brew --prefix` says `/opt/homebrew`. An Intel
-     Homebrew under `/usr/local` builds x86_64 libraries, which Blood cannot link. In that case
-     download `duckdb-shared-libs-osx-arm64.tar.gz` from the
-     [DuckDB release](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) and copy
-     `libduckdb.dylib` to `/usr/local/lib` and `duckdb.h` to `/usr/local/include`.
-   - Linux: copy the same two files from the Linux archive to `/usr/local/lib` and
-     `/usr/local/include`. Blood also needs Clang 16 or newer and `git`.
+   ```sh
+   curl -fsSLO https://raw.githubusercontent.com/immannino/czernina/v0.5.2/scripts/install-duckdb.sh
+   sh install-duckdb.sh
+   ```
+
+   It downloads DuckDB 2.0.1, verifies it and installs it in `/usr/local`, asking for `sudo` only
+   if it needs to. It does not replace a different `libduckdb` unless you pass `--force`.
+
+   On macOS you can use `brew install duckdb` instead, if `brew --prefix` says `/opt/homebrew`. An
+   Intel Homebrew under `/usr/local` builds x86_64 libraries, which Blood cannot link.
+
+   On Linux, Blood also needs Clang 16 or newer and `git`.
 
 2. Add the packages, `sql` first:
 
    ```sh
    blood pkg add sql --caps Clock
-   blood pkg add github:immannino/czernina@v0.5.1 --caps Clock --allow-ffi
+   blood pkg add github:immannino/czernina@v0.5.2 --caps Clock --allow-ffi
    ```
 
 `--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
 calls into `libduckdb`. That native code runs with your program's full privileges.
 
 ## Use
+
+[`GUIDE.md`](GUIDE.md) has a complete program for each common task, and the mistakes to avoid. It is
+also at <https://czernina.ope.cool/llms.txt> for coding agents.
 
 ```blood
 namespace app
@@ -41,19 +49,21 @@ struct Sales {
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    try {
-        provide { czernina.Sys, czernina.Memory } {
-            sql.exec_script("CREATE TABLE orders AS SELECT CASE WHEN i % 2 = 0 THEN 'Kraków' ELSE 'Gdańsk' END AS city, i AS amount FROM range(1000) t(i)")?
-            let query = "SELECT city, sum(amount) AS total FROM orders WHERE amount >= ? GROUP BY city ORDER BY total DESC"
-            for row in sql.query_as<Sales>(query, [sql.int(500)])? {
-                std.sys.Stdio.write_out("${row.city}: ${row.total}\n")?
+    provide { czernina.Sys } {
+        try {
+            provide { czernina.Memory } {
+                sql.exec_script("CREATE TABLE orders AS SELECT CASE WHEN i % 2 = 0 THEN 'Kraków' ELSE 'Gdańsk' END AS city, i AS amount FROM range(1000) t(i)")?
+                let query = "SELECT city, sum(amount) AS total FROM orders WHERE amount >= ? GROUP BY city ORDER BY total DESC"
+                for row in sql.query_as<Sales>(query, [sql.int(500)])? {
+                    std.sys.Stdio.write_out("${row.city}: ${row.total}\n")?
+                }
             }
-        }
-        0
-    } catch {
-        e => {
-            std.sys.Stdio.eprintln("app: query failed")
-            1
+            0
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("app failed: ${czernina.error_message()}")
+                1
+            }
         }
     }
 }
@@ -69,6 +79,7 @@ Both close the database when the `provide` block ends.
 Blood lets only `main` and tests open a database. To open one in a helper function or a worker, add
 this to your `package.blood`:
 
+<!-- docs: skip -->
 ```blood
 ffi: .Some { value: Ffi {} }
 ```
@@ -80,6 +91,14 @@ It also lets your own code use `std.os.Libc`, so leave it out if you do not need
 `czernina.append` loads rows with DuckDB's appender, which is far faster than `INSERT` for large
 loads. Columns you leave out get their default. Either every row is written or none is.
 
+<!-- docs: in
+namespace doc
+struct Dish { id: i64, name: str }
+fn f(dishes: Vec<Dish>) -> u64 needs { czernina.Duckdb } fails { sql.Error } {
+    SNIPPET
+    written
+}
+-->
 ```blood
 let written = czernina.append("dishes", ["id", "name"], dishes.view_of(), |dish: Dish, mut out: Vec<sql.Val>| {
     out.push(sql.int(dish.id))
@@ -98,17 +117,24 @@ For a table outside the default schema, use `czernina.append_schema("analytics",
 `sql.query_as` and friends load the whole result. To go through one row at a time, use
 `czernina.for_each`:
 
+<!-- docs: in
+namespace doc
+SNIPPET
+-->
 ```blood
 @derive(sql.Row, Copy)
 struct Reading { id: i64, celsius: f64 }
 
-let hot: u64 = 0
-let read = czernina.for_each("SELECT id, celsius FROM readings", [], |reading: Reading| {
-    if reading.celsius > 39.0 { hot = hot + 1 }
-})?
+fn count_hot() -> u64 needs { czernina.Duckdb } fails { sql.Error } {
+    let hot: u64 = 0
+    let _ = czernina.for_each("SELECT id, celsius FROM readings", [], |reading: Reading| {
+        if reading.celsius > 39.0 { hot = hot + 1 }
+    })?
+    hot
+}
 ```
 
-In [`examples/stream.blood`](examples/stream.blood), 5 million rows peaked at 57 MB, against
+In [`examples/stream.blood`](https://github.com/immannino/czernina/blob/main/examples/stream.blood), 5 million rows peaked at 57 MB, against
 1.4 GB loading them all (Apple Silicon, release build).
 
 - Only a `SELECT` can be read this way.
@@ -124,7 +150,7 @@ In [`examples/stream.blood`](examples/stream.blood), 5 million rows peaked at 57
 `czernina.OpenWith(path, czernina.Options { ... })` takes `read_only`, `memory_limit`, `threads` and
 `external_access` and `query_timeout_ms`. A `path` of `""` is an in-memory database.
 
-See [`examples/`](examples/README.md) for CSV and Parquet, migrations and transactions, and error handling.
+See [`examples/`](https://github.com/immannino/czernina/blob/main/examples/README.md) for CSV and Parquet, migrations and transactions, and error handling.
 
 ## Concurrency
 
@@ -132,10 +158,14 @@ Blood does not let a `sql.Db` cross threads, so give each worker its own `Open` 
 They share one DuckDB instance, each with its own connection. Keep one `Open` alive for the life of
 the program so the instance is not reopened for every worker.
 
+<!-- docs: ffi
+namespace doc
+SNIPPET
+-->
 ```blood
 priv fn record(path: str, id: i64) needs { czernina.Sys } fails { sql.Error } {
     provide { czernina.Open(path) } {
-        let _ = sql.tx_retry(100, |mut tx: sql.Tx| -> Result<i64, sql.Error> {
+        let _ = sql.tx_retry(1_000, |mut tx: sql.Tx| -> Result<i64, sql.Error> {
             try { tx.exec(sql"UPDATE counters SET n = n + 1 WHERE id = $id")? }
         })?
     }
@@ -144,17 +174,17 @@ priv fn record(path: str, id: i64) needs { czernina.Sys } fails { sql.Error } {
 
 When two workers write the same row, one fails with `sql.Error.Busy` and can run again.
 `sql.tx_retry` does that with no delay, so be generous: with eight workers updating one row, 3 or 10
-attempts lost updates in our tests and 100 did not. Workers each using `Memory` share nothing.
+attempts lost updates in our tests and 100 did not; 1,000 leaves room. Workers each using `Memory` share nothing.
 
 When two transactions insert the same key, DuckDB accepts both inserts. The one that commits second
 fails with `sql.Error.UniqueViolation`, at the commit. That makes a primary key a safe way to ignore
-work delivered twice: [`examples/service.blood`](examples/service.blood) does this with four writers
+work delivered twice: [`examples/service.blood`](https://github.com/immannino/czernina/blob/main/examples/service.blood) does this with four writers
 and a reader on one file.
 
 ## Quack (client and server)
 
 DuckDB's [Quack protocol](https://duckdb.org/docs/2.0/quack/overview) needs nothing extra from
-Czernina: it is SQL. [`examples/quack.blood`](examples/quack.blood) runs a server and a client.
+Czernina: it is SQL. [`examples/quack.blood`](https://github.com/immannino/czernina/blob/main/examples/quack.blood) runs a server and a client.
 
 ```sql
 INSTALL quack; LOAD quack;                                      -- downloads the extension once
@@ -184,6 +214,12 @@ to repeat.
 `sql.Error` carries no text. DuckDB's message is in `czernina.Duckdb.last_error()`, inside the
 `provide` block:
 
+<!-- docs: in
+namespace doc
+fn f() needs { sql.Db, czernina.Duckdb, std.sys.Stdio } {
+    SNIPPET
+}
+-->
 ```blood
 let found: Result<i64, sql.Error> = try sql.scalar<i64>("SELECT * FROM nope", [])
 if found.is_err() {
@@ -191,7 +227,10 @@ if found.is_err() {
 }
 ```
 
-A database that cannot be opened fails with `sql.Error.Connection`; `czernina.open_error()` says why.
+`czernina.error_message()` gives the same message for the latest failure on this thread, and still
+works after the `provide` block has closed, so one `catch` can report it. It needs only
+`czernina.Sys`. A database that cannot be opened fails with `sql.Error.Connection`, and this says
+why.
 
 ## Types
 

@@ -77,7 +77,7 @@ fn write(path: str, queue: std.sync.Channel<Batch>) -> Result<u64, str> needs { 
     }
     match done {
         .Ok(n) => .Ok(n),
-        .Err(_) => .Err(czernina.open_error()),
+        .Err(_) => .Err(czernina.error_message()),
     }
 }
 
