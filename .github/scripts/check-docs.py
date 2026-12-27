@@ -30,6 +30,9 @@ def package(name, ffi):
     declare = "    ffi: .Some { value: Ffi {} }\n" if ffi else ""
     return (f'Package {{\n    name: "{name}"\n{declare}    deps: [\n'
             '        Dep { name: "sql", source: .Blood, caps: [.Clock] }\n'
+            # Packages the guide's programs use alongside Czernina.
+            '        Dep { name: "decimal", source: .Blood }\n'
+            '        Dep { name: "arrow", source: .Blood }\n'
             '        Dep { name: "czernina", source: .Path { path: ".." }, caps: [.Clock], allow_ffi: true }\n'
             '    ]\n}\n')
 
@@ -81,6 +84,12 @@ def main():
         (folder / "package.blood").write_text(package(f"docs_{kind}", kind == "ffi"))
         for name, _, code in blocks:
             (folder / f"{name}.blood").write_text(code)
+
+    # The copied lock file does not list the extra packages.
+    locked = blood(work, "pkg", "update")
+    if locked.returncode:
+        print(f"{locked.stdout}{locked.stderr}", file=sys.stderr)
+        return 1
 
     for kind, blocks in members.items():
         if not blocks:
