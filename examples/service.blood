@@ -1,0 +1,193 @@
+/// An event ingest service: a producer, several writer threads and a reader on one database file.
+/// Batches are delivered at least once and stored exactly once. Run with `blood run service.main`.
+namespace service
+
+const WRITERS: u64 = 4
+const BATCHES: i64 = 200
+const BATCH_SIZE: i64 = 500
+const SENSORS: i64 = 5
+
+@derive(Copy)
+struct Event {
+    id: i64,
+    sensor: i64,
+    value: i64,
+}
+
+@derive(Copy)
+struct Batch {
+    id: i64,
+}
+
+@derive(sql.Row, Copy)
+struct Total {
+    sensor: i64,
+    events: i64,
+    total: i64,
+}
+
+fn options() -> czernina.Options {
+    czernina.Options { query_timeout_ms: 2_000, memory_limit: "1GB" }
+}
+
+fn event(batch: i64, i: i64) -> Event {
+    let id = batch * BATCH_SIZE + i
+    Event { id: id, sensor: id % SENSORS, value: id % 100 }
+}
+
+/// Store one batch and add it to the running totals, all or nothing. A batch seen before is
+/// refused by the primary key of `batches`, so redelivery is harmless.
+fn store(batch: i64) -> bool needs { sql.Db, czernina.Duckdb } fails { sql.Error } {
+    let events: Vec<Event> = []
+    for i in 0i64..BATCH_SIZE { events.push(event(batch, i)) }
+    let outcome: Result<i64, sql.Error> = try {
+        sql.tx_retry(1_000, |mut tx: sql.Tx| -> Result<i64, sql.Error> {
+            try {
+                tx.exec(sql"INSERT INTO batches VALUES (${batch})")?
+                let _ = czernina.append_in(tx.id(), "events", ["id", "sensor", "value"], events.view_of(), |e: Event, mut out: Vec<sql.Val>| {
+                    out.push(sql.int(e.id))
+                    out.push(sql.int(e.sensor))
+                    out.push(sql.int(e.value))
+                })?
+                tx.exec(sql"UPDATE totals SET events = events + n, total = total + s FROM (SELECT sensor AS k, count(*) AS n, sum(value) AS s FROM events WHERE id BETWEEN ${batch * BATCH_SIZE} AND ${(batch + 1) * BATCH_SIZE - 1} GROUP BY sensor) WHERE sensor = k")?
+            }
+        })?
+    }
+    match outcome {
+        .Ok(_) => true,
+        .Err(.UniqueViolation) => false,
+        .Err(e) => fail e,
+    }
+}
+
+/// Store batches until the channel is closed and empty. Returns the number of redeliveries.
+fn write(path: str, queue: std.sync.Channel<Batch>) -> Result<u64, str> needs { czernina.Sys } {
+    let done: Result<u64, sql.Error> = try {
+        provide { czernina.OpenWith(path, options()) } {
+            let duplicates: u64 = 0
+            loop {
+                let next: Result<Batch, std.sync.ChannelClosed> = try queue.recv()
+                match next {
+                    .Ok(batch) => if !store(batch.id)? { duplicates += 1 },
+                    .Err(_) => break,
+                }
+            }
+            duplicates
+        }
+    }
+    match done {
+        .Ok(n) => .Ok(n),
+        .Err(_) => .Err(czernina.open_error()),
+    }
+}
+
+/// The events counted by the running totals, streamed a row at a time.
+priv fn check_totals() -> i64 needs { czernina.Duckdb } fails { sql.Error } {
+    let counted: i64 = 0
+    let _ = czernina.for_each(
+        "SELECT sensor, events, total FROM totals ORDER BY sensor",
+        [],
+        |row: Total| { counted += row.events },
+    )?
+    counted
+}
+
+/// Deliver every batch, and every tenth one twice, looking at the totals along the way.
+priv fn produce(queue: std.sync.Channel<Batch>) -> bool needs { sql.Db, czernina.Duckdb, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    for id in 0i64..BATCHES {
+        // A closed queue means a writer gave up.
+        if queue.send(Batch { id: id }).is_err() { return false }
+        if id % 10 == 0 && queue.send(Batch { id: id }).is_err() { return false }
+        if id % 50 == 49 {
+            let consistent = sql.scalar<bool>("SELECT (SELECT sum(events) FROM totals) = (SELECT count(*) FROM events)", [])?
+            let seen = check_totals()?
+            std.sys.Stdio.write_out("delivered ${id + 1} batches, $seen events stored, consistent: $consistent\n")?
+            if !consistent { return false }
+        }
+    }
+    true
+}
+
+/// A query that would run for hours is interrupted, and the database stays usable.
+priv fn check_timeout(path: str) -> bool needs { czernina.Sys } fails { sql.Error } {
+    let impatient = czernina.Options { query_timeout_ms: 100, memory_limit: "1GB" }
+    provide { czernina.OpenWith(path, impatient) } {
+        let slow: Result<i64, sql.Error> = try sql.scalar<i64>("SELECT count(*) FROM range(1000000) a, range(1000000) b WHERE a.range + b.range < 0", [])
+        let interrupted = match slow {
+            .Err(.Timeout) => true,
+            _ => false,
+        }
+        interrupted && sql.scalar<i64>("SELECT 1::BIGINT", [])? == 1
+    }
+}
+
+priv fn serve(path: str) -> bool needs { czernina.Sys, std.tasks.Tasks, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    // Held open for the whole run, so the writers share one DuckDB instance.
+    provide { czernina.OpenWith(path, options()) } {
+        sql.exec_script(
+            "CREATE TABLE batches(id BIGINT PRIMARY KEY);
+             CREATE TABLE events(id BIGINT PRIMARY KEY, sensor BIGINT, value BIGINT);
+             CREATE TABLE totals(sensor BIGINT PRIMARY KEY, events BIGINT, total BIGINT);",
+        )?
+        for sensor in 0i64..SENSORS {
+            let _ = sql.exec("INSERT INTO totals VALUES (?, 0, 0)", [sql.int(sensor)])?
+        }
+
+        let queue: std.sync.Channel<Batch> = std.sync.Channel.new(8)
+        let duplicates: u64 = 0
+        let healthy = true
+        scope {
+            let writers = fork {
+                std.tasks.for_n_bounded(WRITERS, WRITERS, |_w: u64| -> Result<u64, str> {
+                    let done = write(path, queue)
+                    // A writer that gives up must not leave the producer blocked on a full queue.
+                    if done.is_err() { std.sync.Channel.close(queue) }
+                    done
+                })
+            }
+            // No `?` here: the writers must be joined however producing ends.
+            let produced: Option<bool> = try produce(queue)
+            std.sync.Channel.close(queue)
+            let results = std.tasks.Task.join_ok(move writers)
+            for i in 0..results.len() {
+                match results[i] {
+                    .Ok(n) => duplicates += n,
+                    .Err(message) => {
+                        healthy = false
+                        std.sys.Stdio.eprintln("writer failed: $message")
+                    }
+                }
+            }
+            healthy = healthy && (produced ?? false)
+        }
+        std.sync.Channel.release(move queue)
+
+        let events = sql.scalar<i64>("SELECT count(*) FROM events", [])?
+        let counted = check_totals()?
+        let right = sql.scalar<bool>(
+            "SELECT sum(total) = (SELECT sum(value) FROM events) FROM totals",
+            [],
+        )?
+        std.sys.Stdio.write_out("$events events, $counted in the totals, $duplicates redeliveries refused\n")?
+        let interrupted = check_timeout(path)?
+        std.sys.Stdio.write_out("slow query interrupted: $interrupted\n")?
+        healthy && interrupted && right && events == BATCHES * BATCH_SIZE && counted == events && duplicates == 20
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let dir = std.r#test.TempDir.with_prefix("czernina-service")?
+        let path = std.path.join(dir.path(), "events.duckdb")
+        let ok: Option<bool> = try {
+            provide { std.tasks.Tasks = std.tasks.PoolTasks, czernina.Sys } { serve(path)? }
+        }
+        std.r#test.TempDir.close(move dir)?
+        if ok ?? false { 0 } else { 1 }
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("service: failed")
+            1
+        }
+    }
+}

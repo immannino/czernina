@@ -8,6 +8,6 @@ blood check
 blood lint
 blood test
 cd examples
-for example in quickstart analytics ledger errors stream; do
+for example in quickstart analytics ledger errors stream service; do
   blood run "$example.main"
 done

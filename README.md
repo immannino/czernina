@@ -23,7 +23,7 @@ Apple Silicon (macOS 15) and Linux x86_64 and arm64, all in CI. DuckDB 1.x does 
 
    ```sh
    blood pkg add sql --caps Clock
-   blood pkg add github:immannino/czernina@v0.5.0 --caps Clock --allow-ffi
+   blood pkg add github:immannino/czernina@v0.5.1 --caps Clock --allow-ffi
    ```
 
 `--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
@@ -65,6 +65,15 @@ Always provide `czernina.Sys` (the native bindings) together with a database lay
 - `czernina.Open(path)`: a database file, created if missing.
 
 Both close the database when the `provide` block ends.
+
+Blood lets only `main` and tests open a database. To open one in a helper function or a worker, add
+this to your `package.blood`:
+
+```blood
+ffi: .Some { value: Ffi {} }
+```
+
+It also lets your own code use `std.os.Libc`, so leave it out if you do not need it.
 
 ## Bulk append
 
@@ -136,6 +145,11 @@ priv fn record(path: str, id: i64) needs { czernina.Sys } fails { sql.Error } {
 When two workers write the same row, one fails with `sql.Error.Busy` and can run again.
 `sql.tx_retry` does that with no delay, so be generous: with eight workers updating one row, 3 or 10
 attempts lost updates in our tests and 100 did not. Workers each using `Memory` share nothing.
+
+When two transactions insert the same key, DuckDB accepts both inserts. The one that commits second
+fails with `sql.Error.UniqueViolation`, at the commit. That makes a primary key a safe way to ignore
+work delivered twice: [`examples/service.blood`](examples/service.blood) does this with four writers
+and a reader on one file.
 
 ## Quack (client and server)
 
