@@ -120,3 +120,27 @@ test "error_message says why a database could not be opened" {
         assert error_message() != ""
     }
 }
+
+priv fn refused_write(path: str) -> (Option<sql.Error>, str) needs { Sys } fails { sql.Error } {
+    provide { Open(path) } { sql.exec_script("CREATE TABLE t(x BIGINT)")? }
+    let write: Result<(), sql.Error> = try {
+        provide { OpenWith(path, Options { read_only: true }) } {
+            let _ = sql.exec("INSERT INTO t VALUES (?)", [sql.int(1)])?
+        }
+    }
+    (failure(move write), error_message())
+}
+
+test "a write refused by a read-only database is named in the message" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("czernina")?
+        let path = std.path.join(dir.path(), "ro.duckdb")
+        let found: Result<(Option<sql.Error>, str), sql.Error> = try {
+            provide { Sys } { refused_write(path)? }
+        }
+        std.r#test.TempDir.close(move dir)?
+        let (error, message) = found.ok() ?? (.None, "")
+        assert error == .Some(.Usage)
+        assert message.contains("of type \"INSERT\"")
+    }
+}

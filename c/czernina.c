@@ -516,11 +516,37 @@ void czk_bind_blob(uint64_t h, uint64_t i, const uint8_t *p, size_t len) {
 
 /* ---- execution ---------------------------------------------------------- */
 
+/* Statements run as prepared statements, so DuckDB calls a refused write an "EXECUTE". Say
+ * which statement it was. */
+static void fail_execution(czk_call *c, int kind, const char *message) {
+    const char *generic = "of type \"EXECUTE\"";
+    const char *at = c->stmt && message ? strstr(message, generic) : NULL;
+    const char *name = NULL;
+    if (at) {
+        switch (duckdb_prepared_statement_type(c->stmt)) {
+        case DUCKDB_STATEMENT_TYPE_INSERT: name = "INSERT"; break;
+        case DUCKDB_STATEMENT_TYPE_UPDATE: name = "UPDATE"; break;
+        case DUCKDB_STATEMENT_TYPE_DELETE: name = "DELETE"; break;
+        case DUCKDB_STATEMENT_TYPE_CREATE: name = "CREATE"; break;
+        case DUCKDB_STATEMENT_TYPE_ALTER: name = "ALTER"; break;
+        case DUCKDB_STATEMENT_TYPE_DROP: name = "DROP"; break;
+        default: break;
+        }
+    }
+    if (!name) {
+        fail(c, kind, message);
+        return;
+    }
+    char better[1024];
+    snprintf(better, sizeof better, "%.*sof type \"%s\"%s", (int)(at - message), message, name, at + strlen(generic));
+    fail(c, kind, better);
+}
+
 static void take_result(czk_call *c, duckdb_state state) {
     c->has_result = 1;
     if (state != DuckDBSuccess) {
         const char *m = duckdb_result_error(&c->result);
-        fail(c, kind_from_type(duckdb_result_error_type(&c->result), m), m);
+        fail_execution(c, kind_from_type(duckdb_result_error_type(&c->result), m), m);
         return;
     }
     c->has_rows = duckdb_result_return_type(c->result) == DUCKDB_RESULT_TYPE_QUERY_RESULT;

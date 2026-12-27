@@ -97,6 +97,8 @@ def main():
             ran = blood(folder, "run", f"{name}.main")
             if ran.returncode:
                 failed.append(f"{source} exited {ran.returncode}:\n{ran.stdout}{ran.stderr}")
+            elif "--show" in sys.argv:
+                print(f"--- {source}\n{ran.stdout}", end="")
 
     shutil.rmtree(work)
     if failed:

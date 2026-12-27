@@ -98,8 +98,87 @@ page = page.replace("{{INSTALL}}", INSTALL).replace("{{EXAMPLES}}", SAMPLES).rep
 (HERE / "index.html").write_text(page)
 print(f"wrote {HERE / 'index.html'} ({len(page)} bytes)")
 
+def inline(text):
+    """The Markdown used in doc comments and the changelog: code, bold and links."""
+    text = html.escape(text, quote=False)
+    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", text)
+    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', text)
+    return re.sub(r"&lt;(https://[^&]+)&gt;", r'<a href="\1">\1</a>', text)
+
+
+def blocks(markdown):
+    """Paragraphs, `-` lists and `##` headings."""
+    out = []
+    for block in re.split(r"\n\s*\n", markdown.strip()):
+        if block.startswith("## "):
+            out.append(f'<h2 id="v{block[3:]}">{inline(block[3:])}</h2>')
+        elif block.startswith("- "):
+            items = [" ".join(item.split()) for item in re.split(r"^- ", block, flags=re.M)[1:]]
+            out.append("<ul>" + "".join(f"<li>{inline(item)}</li>" for item in items) + "</ul>")
+        elif not block.startswith("# "):
+            out.append(f"<p>{inline(' '.join(block.split()))}</p>")
+    return "".join(out)
+
+
+def declarations(path):
+    """(name, declaration, doc comment) for every `pub` item in a source file."""
+    lines = (HERE.parent / path).read_text().splitlines()
+    found, doc, i = [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("///"):
+            doc.append(line[4:])
+        elif line.startswith("pub "):
+            name = re.match(r"pub (?:shareable )?(?:extern )?(?:fn|struct|service|layer) (\w+)", line)[1]
+            end = i
+            if re.match(r"pub (struct|service) ", line):
+                while lines[end] != "}":
+                    end += 1
+                code = lines[i:end + 1]
+            else:
+                while not lines[end].endswith("{"):
+                    end += 1
+                code = lines[i:end] + [lines[end][:-1].rstrip()]
+            found.append((name, "\n".join(code), "\n".join(doc)))
+            doc, i = [], end
+        elif not line.startswith("@"):
+            doc = []
+        i += 1
+    return found
+
+
+def subpage(filename, title, intro, body):
+    """A page with the front page's style, header and footer."""
+    style = re.search(r"<style>[\s\S]*?</style>", page)[0]
+    footer = re.search(r"<footer>[\s\S]*?</footer>", page)[0]
+    (HERE / filename).write_text(
+        '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
+        f'<title>Czernina: {title}</title>\n<link rel="icon" href="favicon.svg">\n{style}\n'
+        '<style>.doc { max-width: 860px; padding-top: 40px; } .doc h2 { margin-top: 48px; text-transform: none; }\n'
+        '.doc code { color: var(--yellow); } .doc pre code, .doc h2 code { color: inherit; }\n'
+        '.doc .code { border-bottom: 1px solid var(--line); border-radius: 12px; }</style>\n</head>\n<body>\n'
+        '<div class="wrap">\n<header>\n  <a href="./">home</a>\n  <a href="api.html">api</a>\n'
+        f'  <a href="changelog.html">changelog</a>\n  <a href="{REPO}">github ↗</a>\n</header>\n'
+        f'<main class="doc">\n<h1>{title}</h1>\n<p class="note">{intro}</p>\n{body}\n</main>\n'
+        f'{footer}\n</div>\n</body>\n</html>\n')
+
+
+items = [item for source in ("layer.blood", "stream.blood", "ffi.blood") for item in declarations(source)]
+reference = "".join(
+    f'<h2 id="{name}">{name}</h2><pre class="code"><code>{highlight(code)}</code></pre>{blocks(doc)}'
+    for name, code, doc in items if name != "Sys")
+reference += ('<h2 id="Sys">Sys</h2><p>The native bindings. Provide <code>czernina.Sys</code> '
+              'around a database layer; its operations are private.</p>')
+index = " · ".join(f'<a href="#{name}">{name}</a>' for name in [n for n, _, _ in items if n != "Sys"] + ["Sys"])
+subpage("api.html", "API reference",
+        f'Everything is in the <code>czernina</code> namespace. Queries go through Blood\'s <code>sql</code> '
+        f'package. For whole programs see <a href="llms.txt">the guide</a>.<br>{index}', reference)
+subpage("changelog.html", "Changelog", "Newest first.", blocks((HERE.parent / "CHANGELOG.md").read_text()))
+
 # The app guide as plain text, for coding agents. Its links are relative to the repository.
 guide = (HERE.parent / "GUIDE.md").read_text()
-guide = guide.replace("](README.md", f"]({REPO}/blob/main/README.md").replace("](examples/", f"]({REPO}/blob/main/examples/")
+guide = guide.replace("](README.md", f"]({REPO}/blob/main/README.md")
 guide = re.sub(r"<!-- docs:.*?-->\n", "", guide, flags=re.S)
 (HERE / "llms.txt").write_text(guide)

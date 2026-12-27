@@ -9,15 +9,20 @@ Apple Silicon (macOS 15) and Linux x86_64 and arm64, all in CI. DuckDB 1.x does 
 
 ## Install
 
-1. Install `libduckdb` where the linker looks, `/opt/homebrew` or `/usr/local`:
+1. Install `libduckdb` where the linker looks:
 
-   - macOS: `brew install duckdb`. Check that `brew --prefix` says `/opt/homebrew`. An Intel
-     Homebrew under `/usr/local` builds x86_64 libraries, which Blood cannot link. In that case
-     download `duckdb-shared-libs-osx-arm64.tar.gz` from the
-     [DuckDB release](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) and copy
-     `libduckdb.dylib` to `/usr/local/lib` and `duckdb.h` to `/usr/local/include`.
-   - Linux: copy the same two files from the Linux archive to `/usr/local/lib` and
-     `/usr/local/include`. Blood also needs Clang 16 or newer and `git`.
+   ```sh
+   curl -fsSLO https://raw.githubusercontent.com/immannino/czernina/v0.5.2/scripts/install-duckdb.sh
+   sh install-duckdb.sh
+   ```
+
+   It downloads DuckDB 2.0.1, verifies it and installs it in `/usr/local`, asking for `sudo` only
+   if it needs to. It does not replace a different `libduckdb` unless you pass `--force`.
+
+   On macOS you can use `brew install duckdb` instead, if `brew --prefix` says `/opt/homebrew`. An
+   Intel Homebrew under `/usr/local` builds x86_64 libraries, which Blood cannot link.
+
+   On Linux, Blood also needs Clang 16 or newer and `git`.
 
 2. Add the packages, `sql` first:
 
@@ -129,7 +134,7 @@ fn count_hot() -> u64 needs { czernina.Duckdb } fails { sql.Error } {
 }
 ```
 
-In [`examples/stream.blood`](examples/stream.blood), 5 million rows peaked at 57 MB, against
+In [`examples/stream.blood`](https://github.com/immannino/czernina/blob/main/examples/stream.blood), 5 million rows peaked at 57 MB, against
 1.4 GB loading them all (Apple Silicon, release build).
 
 - Only a `SELECT` can be read this way.
@@ -145,7 +150,7 @@ In [`examples/stream.blood`](examples/stream.blood), 5 million rows peaked at 57
 `czernina.OpenWith(path, czernina.Options { ... })` takes `read_only`, `memory_limit`, `threads` and
 `external_access` and `query_timeout_ms`. A `path` of `""` is an in-memory database.
 
-See [`examples/`](examples/README.md) for CSV and Parquet, migrations and transactions, and error handling.
+See [`examples/`](https://github.com/immannino/czernina/blob/main/examples/README.md) for CSV and Parquet, migrations and transactions, and error handling.
 
 ## Concurrency
 
@@ -160,7 +165,7 @@ SNIPPET
 ```blood
 priv fn record(path: str, id: i64) needs { czernina.Sys } fails { sql.Error } {
     provide { czernina.Open(path) } {
-        let _ = sql.tx_retry(100, |mut tx: sql.Tx| -> Result<i64, sql.Error> {
+        let _ = sql.tx_retry(1_000, |mut tx: sql.Tx| -> Result<i64, sql.Error> {
             try { tx.exec(sql"UPDATE counters SET n = n + 1 WHERE id = $id")? }
         })?
     }
@@ -169,17 +174,17 @@ priv fn record(path: str, id: i64) needs { czernina.Sys } fails { sql.Error } {
 
 When two workers write the same row, one fails with `sql.Error.Busy` and can run again.
 `sql.tx_retry` does that with no delay, so be generous: with eight workers updating one row, 3 or 10
-attempts lost updates in our tests and 100 did not. Workers each using `Memory` share nothing.
+attempts lost updates in our tests and 100 did not; 1,000 leaves room. Workers each using `Memory` share nothing.
 
 When two transactions insert the same key, DuckDB accepts both inserts. The one that commits second
 fails with `sql.Error.UniqueViolation`, at the commit. That makes a primary key a safe way to ignore
-work delivered twice: [`examples/service.blood`](examples/service.blood) does this with four writers
+work delivered twice: [`examples/service.blood`](https://github.com/immannino/czernina/blob/main/examples/service.blood) does this with four writers
 and a reader on one file.
 
 ## Quack (client and server)
 
 DuckDB's [Quack protocol](https://duckdb.org/docs/2.0/quack/overview) needs nothing extra from
-Czernina: it is SQL. [`examples/quack.blood`](examples/quack.blood) runs a server and a client.
+Czernina: it is SQL. [`examples/quack.blood`](https://github.com/immannino/czernina/blob/main/examples/quack.blood) runs a server and a client.
 
 ```sql
 INSTALL quack; LOAD quack;                                      -- downloads the extension once

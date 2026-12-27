@@ -36,7 +36,7 @@ Never move or delete a published tag: lock files record the commit behind it.
 | What | Source of truth | Also written in |
 |---|---|---|
 | Blood | `workspace.blood` | `package.lock`, `README.md`, `site/template.html` |
-| DuckDB | `.github/scripts/setup.sh` (with three checksums) | `README.md`, `site/template.html` |
+| DuckDB | `scripts/install-duckdb.sh` (with three checksums) | `README.md`, `site/template.html` |
 | Czernina | `version` in `package.blood` and the Git tag | `README.md`, `site/build.py` |
 
 `sh .github/scripts/check-versions.sh` fails when these disagree, and CI runs it.
@@ -66,7 +66,7 @@ workflows off after 60 days without repository activity; turn it back on from th
 1. Read the [release notes](https://github.com/duckdb/duckdb/releases). Look for C API
    deprecations and new column types: a new type needs a case in `czk_cell`
    (`c/czernina.c`) or it fails with `Decode`.
-2. In `setup.sh`, change `DUCKDB_VERSION` and all three checksums. Copy them from
+2. In `scripts/install-duckdb.sh`, change `DUCKDB_VERSION` and all three checksums. Copy them from
    `gh release view vX.Y.Z -R duckdb/duckdb --json assets`.
 3. Install the same version locally (see the README) and run the tests.
 4. Errors are partly classified by message text (`kind_from_message`). The error tests must pass;
@@ -79,7 +79,8 @@ workflows off after 60 days without repository activity; turn it back on from th
 
 - [ ] CI is green on `main`. It compiles and runs the programs in `README.md` and `GUIDE.md`.
 - [ ] `version` in `package.blood`, install commands in `README.md` and `site/build.py`, and the
-      compatibility table all name the new version. Run `python3 site/build.py`.
+      compatibility table all name the new version, and `CHANGELOG.md` has its entry. Run
+      `python3 site/build.py`.
 - [ ] `git tag vX.Y.Z && git push origin vX.Y.Z`, then a GitHub release that states the Blood and
       DuckDB versions and any breaking change.
 - [ ] From an empty folder, `blood new`, add both packages at the new tag, and run a query.

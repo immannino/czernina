@@ -173,7 +173,10 @@ priv fn encode_rows<R>(
     values
 }
 
-/// A fresh in-memory database, closed when the `provide` scope exits.
+/// A fresh in-memory database; read the guide first: https://czernina.ope.cool/llms.txt
+///
+/// It is closed when the `provide` scope exits. Outside `main` and tests, providing any layer here
+/// needs `ffi: .Some { value: Ffi {} }` in your `package.blood`.
 pub layer Memory: sql.Db, Duckdb needs { Sys } fails { sql.Error } {
     let conn: Conn = conn_open("", "", 0)?
     defer conn_close(move conn)
@@ -193,7 +196,9 @@ pub layer Memory: sql.Db, Duckdb needs { Sys } fails { sql.Error } {
     fn cursor_close(cursor: u64) { Sys.czk_cursor_close(conn.raw, cursor) }
 }
 
-/// A database file, created if missing, closed when the `provide` scope exits.
+/// A database file, created if missing; read the guide first: https://czernina.ope.cool/llms.txt
+///
+/// It is closed when the `provide` scope exits.
 ///
 /// DuckDB does its own file access, so Blood's `.Fs` capability does not restrict it.
 pub layer Open(path: str): sql.Db, Duckdb needs { Sys } fails { sql.Error } {

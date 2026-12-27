@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 
 blood=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' workspace.blood)
-duckdb=$(sed -n 's/^DUCKDB_VERSION=//p' .github/scripts/setup.sh)
+duckdb=$(sed -n 's/^DUCKDB_VERSION=//p' scripts/install-duckdb.sh)
 status=0
 
 fail() { echo "version drift: $*" >&2; status=1; }
@@ -14,7 +14,6 @@ for file in README.md site/template.html; do
   grep -q "Blood $blood" "$file" || fail "$file does not say Blood $blood"
   grep -q "DuckDB $duckdb" "$file" || fail "$file does not say DuckDB $duckdb"
 done
-grep -q "releases/tag/v$duckdb)" README.md || fail "README.md download link is not DuckDB $duckdb"
 
 # Install commands must all name the same Czernina tag.
 tags=$(grep -ohE 'czernina@v[0-9.]+|tag: "v[0-9.]+"' README.md site/build.py | grep -oE 'v[0-9.]+' | sort -u)
