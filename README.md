@@ -305,6 +305,11 @@ Pushes to `main` that change `site/` or `examples/` deploy it to <https://czerni
 `.github/workflows/ci.yml` checks, lints, tests (also under ASan and UBSan) and runs the examples on Linux
 x86_64 and arm64. See [`MAINTAINING.md`](MAINTAINING.md) for upgrades, releases and supported versions.
 
+## More Blood projects
+
+Czernina is made by [Tony Mannino](https://mannino.dev). See the rest of the
+[Blood (blood-lang) projects](https://mannino.dev/dev/blood/).
+
 ## License
 
 [MIT](LICENSE). The DuckDB name and logo belong to the DuckDB Foundation and are not covered by it.
