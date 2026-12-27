@@ -92,3 +92,52 @@ test "threads opening, appending and closing one file lose nothing" {
         assert total == 10_000
     }
 }
+
+/// Insert key 1 into `table` from a second `Open`, committed at once.
+priv fn take_key(path: str, table: str) needs { Sys } fails { sql.Error } {
+    provide { Open(path) } {
+        let _ = sql.exec("INSERT INTO $table VALUES (1)", [])?
+    }
+}
+
+/// Hold key 1 in a transaction while another connection commits it, then commit.
+priv fn lose_race(path: str, table: str) -> Result<(), sql.Error> needs { sql.Db, Sys } {
+    try {
+        sql.tx(|mut tx: sql.Tx| {
+            provide { sql.InTx(tx.id()) } {
+                let _ = sql.exec("INSERT INTO $table VALUES (1)", [])?
+            }
+            take_key(path, table)?
+        })?
+    }
+}
+
+priv fn race_for_keys(path: str) -> Vec<(Result<(), sql.Error>, str)> needs { Sys } fails { sql.Error } {
+    provide { Open(path) } {
+        sql.exec_script("CREATE TABLE primary_keyed(k BIGINT PRIMARY KEY); CREATE TABLE unique_keyed(k BIGINT UNIQUE)")?
+        let outcomes: Vec<(Result<(), sql.Error>, str)> = []
+        for table in ["primary_keyed", "unique_keyed"] {
+            let outcome = lose_race(path, table)
+            outcomes.push((outcome, Duckdb.last_error()))
+        }
+        outcomes
+    }
+}
+
+test "a duplicate found at commit is a UniqueViolation, and its message survives the rollback" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("czernina")?
+        let path = std.path.join(dir.path(), "race.duckdb")
+        let found: Result<Vec<(Result<(), sql.Error>, str)>, sql.Error> = try {
+            provide { Sys } { race_for_keys(path)? }
+        }
+        std.r#test.TempDir.close(move dir)?
+        let outcomes = found.ok() ?? []
+        assert outcomes.len() == 2
+        for i in 0..outcomes.len() {
+            let (outcome, message) = outcomes[i]
+            assert outcome == .Err(.UniqueViolation)
+            assert message.contains("duplicate key")
+        }
+    }
+}

@@ -123,9 +123,15 @@ static int is_write_conflict(const char *message) {
     return has(message, "Conflict on") || has(message, "write-write conflict");
 }
 
+/* A duplicate that only shows when two transactions commit is reported as a transaction error. */
+static int failed_commit_on_constraint(const char *message) {
+    return has(message, "Failed to commit") && has(message, "constraint");
+}
+
 /* Statement extraction and preparation report only a message, prefixed by its class. */
 static int kind_from_message(const char *message) {
     if (is_write_conflict(message)) return CZK_BUSY;
+    if (failed_commit_on_constraint(message)) return constraint_kind(message);
     if (has(message, "Parser Error") || has(message, "Binder Error") || has(message, "Catalog Error") ||
         has(message, "syntax error"))
         return CZK_SYNTAX;
@@ -139,6 +145,7 @@ static int kind_from_message(const char *message) {
 
 static int kind_from_type(duckdb_error_type type, const char *message) {
     if (is_write_conflict(message)) return CZK_BUSY;
+    if (failed_commit_on_constraint(message)) return constraint_kind(message);
     switch (type) {
     case DUCKDB_ERROR_CONSTRAINT: return constraint_kind(message);
     case DUCKDB_ERROR_PARSER:
@@ -656,7 +663,12 @@ uint64_t czk_finish(uint64_t h, uint64_t tx, int64_t commit) {
         db->poisoned = 0;
     }
     pthread_mutex_unlock(&db->lock);
-    if (scope != CZK_OK) fail(c, scope, message ? message : "no open transaction");
+    if (scope == CZK_TRANSACTION && !commit && tx != 0) {
+        /* `sql.tx` rolls back after a failed commit. The transaction is already gone, and
+         * recording that would replace the message that says why the commit failed. */
+        c->err_kind = scope;
+        c->err = strdup(message);
+    } else if (scope != CZK_OK) fail(c, scope, message ? message : "no open transaction");
     else if (aborted) fail(c, CZK_TRANSACTION, "a statement failed in this transaction, so it was rolled back");
     else if (state != DuckDBSuccess) fail(c, kind_from_type(type, error), error);
     free(error);
