@@ -2,6 +2,13 @@
 
 Versions before 1.0: a minor version may break something, a patch version does not.
 
+## 0.6.0
+
+- Moved to Blood 0.0.26. `sql.Db` gained `begin_with_foreign_keys` for SQLite; DuckDB always
+  enforces foreign keys, so that call fails with `sql.Error.Usage`.
+- `GUIDE.md` builds Arrow columns with `arrow.PrimitiveBuilder`, which replaces `Int64Builder`
+  and `Float64Builder`.
+
 ## 0.5.3
 
 - `GUIDE.md` shows how to read exact decimals, lists and structs into your own types, work with
