@@ -174,6 +174,15 @@ test "nested transactions are refused" {
     }
 }
 
+test "begin_with_foreign_keys is refused: DuckDB always enforces foreign keys" {
+    provide { Sys, Memory } {
+        assert failure(try sql.Db.begin_with_foreign_keys(.Off)) == .Some(sql.Error.Usage)
+        assert failure(try sql.Db.begin_with_foreign_keys(.On)) == .Some(sql.Error.Usage)
+        sql.exec_script("CREATE TABLE parent(id BIGINT PRIMARY KEY); CREATE TABLE child(id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES parent(id))")?
+        assert failure(try sql.exec("INSERT INTO child VALUES (1, 99)", [])) == .Some(sql.Error.ForeignKeyViolation)
+    }
+}
+
 test "migrations apply once" {
     provide { Sys, Memory } {
         let migrations: Vec<sql.Migration> = [

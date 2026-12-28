@@ -417,8 +417,8 @@ fn schema() -> arrow.Schema {
 
 /// The rows of `query` as one Arrow record batch.
 fn read_batch(query: str) -> arrow.RecordBatch needs { czernina.Duckdb } fails { sql.Error, arrow.Error } {
-    let ids = arrow.Int64Builder.new()
-    let temps = arrow.Float64Builder.new()
+    let ids = arrow.PrimitiveBuilder.new<i64>()
+    let temps = arrow.PrimitiveBuilder.new<f64>()
     let _ = czernina.for_each(query, [], |r: Reading| {
         ids.append(r.id)
         temps.append(r.celsius)
