@@ -2,6 +2,10 @@
 
 Versions before 1.0: a minor version may break something, a patch version does not.
 
+## 0.7.0
+
+- Moved to Blood 0.0.27. `sql.Db` is unchanged. No library code changed.
+
 ## 0.6.0
 
 - Moved to Blood 0.0.26. `sql.Db` gained `begin_with_foreign_keys` for SQLite; DuckDB always
