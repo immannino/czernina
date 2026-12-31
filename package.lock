@@ -4,9 +4,9 @@ Lock {
       name: "sql"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.28"
-      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
-      hash: "blake3:7efb306ca9de9fd09325c8bac414d3e7377efff0e469fa869c1299bbddab10f0"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:2d376e9b7098bb51021edfa5004a341c19e4f44e659c80743fae0d1a02451b4d"
       path: "pkg/sql"
       caps: [.Clock]
     }
