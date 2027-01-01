@@ -2,6 +2,10 @@
 
 Versions before 1.0: a minor version may break something, a patch version does not.
 
+## 0.10.0
+
+- Moved to Blood 0.0.30. `sql.Db` is unchanged. No library code changed.
+
 ## 0.9.0
 
 - Moved to Blood 0.0.29. `sql.Db` is unchanged.
