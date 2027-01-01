@@ -4,7 +4,7 @@
 `@derive(sql.Row)`, `sql"..."` queries, transactions and migrations work against DuckDB.
 Named after the Polish duck blood soup.
 
-Early software for a pre-alpha language. Tested with **Blood 0.0.29** and **DuckDB 2.0.1** on
+Early software for a pre-alpha language. Tested with **Blood 0.0.30** and **DuckDB 2.0.1** on
 Apple Silicon (macOS 15) and Linux x86_64 and arm64, all in CI. DuckDB 1.x does not compile.
 
 ## Install
@@ -12,7 +12,7 @@ Apple Silicon (macOS 15) and Linux x86_64 and arm64, all in CI. DuckDB 1.x does 
 1. Install `libduckdb` where the linker looks:
 
    ```sh
-   curl -fsSLO https://raw.githubusercontent.com/immannino/czernina/v0.9.0/scripts/install-duckdb.sh
+   curl -fsSLO https://raw.githubusercontent.com/immannino/czernina/v0.10.0/scripts/install-duckdb.sh
    sh install-duckdb.sh
    ```
 
@@ -22,13 +22,14 @@ Apple Silicon (macOS 15) and Linux x86_64 and arm64, all in CI. DuckDB 1.x does 
    On macOS you can use `brew install duckdb` instead, if `brew --prefix` says `/opt/homebrew`. An
    Intel Homebrew under `/usr/local` builds x86_64 libraries, which Blood cannot link.
 
-   On Linux, Blood also needs Clang 16 or newer and `git`.
+   On Linux, Blood also needs Clang and `git`. x86_64 needs Clang 16 or newer; arm64 needs Clang 18
+   or newer. On macOS, Apple Clang 17 or newer.
 
 2. Add the packages, `sql` first:
 
    ```sh
    blood pkg add sql --caps Clock
-   blood pkg add github:immannino/czernina@v0.9.0 --caps Clock --allow-ffi
+   blood pkg add github:immannino/czernina@v0.10.0 --caps Clock --allow-ffi
    ```
 
 `--allow-ffi` is required because Czernina compiles a C shim ([`c/czernina.c`](c/czernina.c)) and
